@@ -187,9 +187,9 @@ async function buildDirectUrl(t) {
         raw = t.direct;
     } else {
         const cleaned = String(t.cmd || '').trim().replace(/^['"`]?(ffrt\d*|ffmpeg|rtmp)['"`]?\s+/i, '').trim();
-        // /play/link/ deste portal expira aos 2 min. Não é um URL final.
         const shortPlay = /\/play\/link\/|play_token|\/play\/live\.php/i.test(cleaned);
         const alreadyFinal = /^https?:\/\//i.test(cleaned) && !/localhost|127\.0\.0\.1/i.test(cleaned) && !shortPlay;
+        
         if (alreadyFinal) {
             raw = cleaned;
         } else {
@@ -198,15 +198,28 @@ async function buildDirectUrl(t) {
                 const id = String(t.cmd).match(/\/play\/link\/([0-9a-f-]{8,})/i);
                 if (id) cmd = `ffmpeg http://localhost/ch/${id[1]}_`;
             }
+            
             let auth = await engine.authenticate(t.config, t.config.proxy);
-            if (auth) raw = await engine.createStreamLink(auth, t.config, cmd, t.type || 'tv', t.sNum || null);
+            
+            // TENTATIVA 1: Pede o link sem o force_ch_link_check (que estraga este portal)
+            if (auth) raw = await engine.createStreamLink(auth, t.config, cmd, t.type || 'tv', t.sNum || null, { preferLongLived: true, noLinkCheck: true });
+            
+            // TENTATIVA 2: Tenta com a URL original do catálogo
             if (!raw && cmd !== t.cmd) {
-                if (auth) raw = await engine.createStreamLink(auth, t.config, t.cmd, t.type || 'tv', t.sNum || null);
+                if (auth) raw = await engine.createStreamLink(auth, t.config, t.cmd, t.type || 'tv', t.sNum || null, { preferLongLived: true, noLinkCheck: true });
             }
+            
+            // TENTATIVA 3: Limpa o token e tenta outra vez
             if (!raw) {
                 engine.invalidateAuth(t.config);
                 auth = await engine.authenticate(t.config, t.config.proxy);
-                if (auth) raw = await engine.createStreamLink(auth, t.config, cmd, t.type || 'tv', t.sNum || null);
+                if (auth) raw = await engine.createStreamLink(auth, t.config, cmd, t.type || 'tv', t.sNum || null, { preferLongLived: true, noLinkCheck: true });
+            }
+
+            // ✅ FALLBACK FINAL: Se o portal recusar, usamos a URL do catálogo original para o canal tocar
+            if (!raw && shortPlay) {
+                console.log(`[DIRECT] create_link falhou, a usar URL do catálogo temporariamente`);
+                raw = cleaned;
             }
         }
     }
