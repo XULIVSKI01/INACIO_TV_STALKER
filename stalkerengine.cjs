@@ -122,37 +122,41 @@ function invalidateAuth(config) {
 // ============================================================
 // 2. CRIAÇÃO DE LINK (create_link unificado)
 // ============================================================
-async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
+async function createStreamLink(auth, config, stalkerCmd, type, sNum = null, options = {}) {
     const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
     const seriesParam = sNum ? `&series=${sNum}` : '';
-    const chCheck = type === "tv" ? "&force_ch_link_check=0" : "";
+    
+    // ✅ A CORREÇÃO: Se pedirmos noLinkCheck, não enviamos o force_ch_link_check
+    const chCheck = (type === "tv" && !options.noLinkCheck) ? "&force_ch_link_check=1" : "";
     const realCmd = stalkerCmd;
 
     const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }, config.proxy);
 
-    const linkVariant = (useVideoId, longLived) => {
-        const key = useVideoId ? 'video_id' : 'cmd';
-        const lived = longLived ? '&long_lived=1' : '';
-        return { url: () => `${auth.api}type=${cmdType}&action=create_link&${key}=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}${lived}&JsHttpRequest=1-0` };
-    };
-    // Neste portal o link sem long_lived é /play/link/ e morre aos 2 min.
-    const variants = type === 'tv'
-        ? [linkVariant(false, true), linkVariant(true, true), linkVariant(false, false), linkVariant(true, false)]
-        : [linkVariant(false, false), linkVariant(false, true), linkVariant(true, false), linkVariant(true, true)];
+    const variants = [];
 
-    // Séries — variantes adicionais
+    // ✅ A CORREÇÃO: Se pedirmos preferLongLived, colocamos o long_lived primeiro
+    if (options.preferLongLived) {
+        variants.push({ url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` });
+    }
+
+    // Variantes antigas (ficam como fallback)
+    variants.push(
+        { url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` },
+        { url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` },
+        { url: () => `${auth.api}type=${cmdType}&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` },
+        { url: () => `${auth.api}type=${cmdType}&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` }
+    );
+
     if (type === "series") {
         variants.push({ url: () => `${auth.api}type=series&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` });
         variants.push({ url: () => `${auth.api}type=series&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` });
     }
 
-    // Filmes e séries — movie_id
     if (type === "series" || type === "movie") {
         variants.push({ url: () => `${auth.api}type=vod&action=create_link&movie_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` });
         variants.push({ url: () => `${auth.api}type=vod&action=create_link&movie_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` });
     }
 
-    // Tentar cada variante até uma devolver URL válido
     for (const v of variants) {
         try {
             const res = await axios.get(v.url(), opts).catch(() => ({}));
