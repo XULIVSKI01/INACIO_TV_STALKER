@@ -387,19 +387,22 @@ const addon = {
                 }
 
                 const metas = (cached.data || []).slice(skip, skip + 100).map(m => {
-                    let targetId = m.cmd || m.id;
-                    if (type === "tv" && /\/play\/link\/|play_token|\/play\/live\.php/i.test(String(targetId || ''))) {
-                        const linkId = String(targetId).match(/\/play\/link\/([0-9a-f-]{8,})/i);
-                        targetId = m.id ? `ffmpeg http://localhost/ch/${m.id}_` : (linkId ? `ffmpeg http://localhost/ch/${linkId[1]}_` : targetId);
-                    }
-                    return {
-                        id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(targetId)}:${encodeURIComponent(m.name || m.title)}:${encodeURIComponent(m.logo || m.screenshot_uri || '')}`,
-                        name: m.name || m.title,
-                        type: type,
-                        poster: m.logo || m.screenshot_uri,
-                        posterShape: type === "tv" ? "landscape" : "poster"
-                    };
-                });
+    let targetId = m.cmd || m.id;
+    if (type === "tv" && /\/play\/link\/|play_token|\/play\/live\.php/i.test(String(targetId || ''))) {
+        // ✅ A CORREÇÃO: Se já for URL completa, NÃO converter para localhost
+        if (!targetId.startsWith('http')) {
+            const linkId = String(targetId).match(/\/play\/link\/([0-9a-f-]{8,})/i);
+            targetId = linkId ? `ffmpeg http://localhost/ch/${linkId[1]}_` : targetId;
+        }
+    }
+    return {
+        id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(targetId)}:${encodeURIComponent(m.name || m.title)}:${encodeURIComponent(m.logo || m.screenshot_uri || '')}`,
+        name: m.name || m.title,
+        type: type,
+        poster: m.logo || m.screenshot_uri,
+        posterShape: type === "tv" ? "landscape" : "poster"
+    };
+});
                 
                 return { metas };
             })();
