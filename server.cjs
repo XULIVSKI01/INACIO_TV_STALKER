@@ -1,4 +1,4 @@
-/// server.cjs – Proxy Stalker universal (integrado com stalkerengine)
+// server.cjs – Proxy Stalker universal (integrado com stalkerengine)
 const express = require("express");
 const cors = require("cors");
 const axios = require("axios");
@@ -95,7 +95,7 @@ setInterval(async () => {
             }
         } catch(e) { /* ignorar */ }
     }
-}, 30 * 1000);
+}, 2 * 60 * 1000);   // 2 minutos
 
 const PORT = process.env.PORT || 7860;
 const app = express();
@@ -130,170 +130,6 @@ app.get("/ping", (req, res) => {
     console.log(`[PING] ${new Date().toISOString()}`);
     res.status(200).send("pong");
 });
-
-// Directo TV: a TV recebe um 302 para o URL do portal e fica lá.
-// Não se devolve playlist — um .m3u8 faz a TV fechar o direto aos 20–50 s.
-function normalizePlayUrl(url, portalUrl) {
-    if (!url || typeof url !== 'string') return null;
-    url = url.trim().replace(/^['"`]?(ffrt\d*|ffmpeg|rtmp)['"`]?\s+/i, '').trim();
-    url = url.replace(/[\s\t\r\n]+/g, '');
-    if (!/^https?:\/\//i.test(url)) return null;
-    try {
-        const u = new URL(url);
-        if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && portalUrl) {
-            const base = /^https?:\/\//i.test(portalUrl) ? portalUrl : `http://${portalUrl}`;
-            const p = new URL(base);
-            u.hostname = p.hostname;
-            if (p.port) u.port = p.port;
-            url = u.toString();
-        }
-    } catch (e) {
-        return null;
-    }
-    return url;
-}
-
-function isLiveSingleFetch(req) {
-    const ua = req.headers['user-agent'] || '';
-    return /tizen|samsung|smart-tv|smarttv|web0s|webos|netcast|lge|lg browser|vlc|mpv|lavf|libmpv/i.test(ua);
-}
-
-function directProbe(res) {
-    const fakeTs = Buffer.alloc(188, 0);
-    fakeTs[0] = 0x47;
-    res.writeHead(200, {
-        'Content-Type': 'video/mp2t',
-        'Content-Length': fakeTs.length,
-        'Connection': 'close',
-        'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*'
-    });
-    res.end(fakeTs);
-}
-
-function directRedirect(res, url) {
-    res.writeHead(302, {
-        Location: url,
-        'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*',
-        Connection: 'close'
-    });
-    res.end();
-}
-
-async function buildDirectUrl(t) {
-    let raw = null;
-    if (t.kind === 'url') {
-        raw = t.direct;
-    } else {
-        const cleaned = String(t.cmd || '').trim().replace(/^['"`]?(ffrt\d*|ffmpeg|rtmp)['"`]?\s+/i, '').trim();
-        const shortPlay = /\/play\/link\/|play_token|\/play\/live\.php/i.test(cleaned);
-        const alreadyFinal = /^https?:\/\//i.test(cleaned) && !/localhost|127\.0\.0\.1/i.test(cleaned) && !shortPlay;
-        
-        if (alreadyFinal) {
-            raw = cleaned;
-        } else {
-            let cmd = t.cmd;
-            if (shortPlay) {
-                const id = String(t.cmd).match(/\/play\/link\/([0-9a-f-]{8,})/i);
-                if (id) cmd = `ffmpeg http://localhost/ch/${id[1]}_`;
-            }
-            
-            let auth = await engine.authenticate(t.config, t.config.proxy);
-            
-            // TENTATIVA 1: Pede o link
-            if (auth) raw = await engine.createStreamLink(auth, t.config, cmd, t.type || 'tv', t.sNum || null, { preferLongLived: true, noLinkCheck: true });
-            
-            // TENTATIVA 2: Tenta com a URL original
-            if (!raw && cmd !== t.cmd) {
-                if (auth) raw = await engine.createStreamLink(auth, t.config, t.cmd, t.type || 'tv', t.sNum || null, { preferLongLived: true, noLinkCheck: true });
-            }
-            
-            // TENTATIVA 3: Limpa o token e tenta outra vez
-            if (!raw) {
-                engine.invalidateAuth(t.config);
-                auth = await engine.authenticate(t.config, t.config.proxy);
-                if (auth) raw = await engine.createStreamLink(auth, t.config, cmd, t.type || 'tv', t.sNum || null, { preferLongLived: true, noLinkCheck: true });
-            }
-
-            // ✅ FALLBACK FINAL: Se o portal recusar, usamos a URL do catálogo original
-            if (!raw && shortPlay) {
-                console.log(`[DIRECT] create_link falhou, a usar URL do catálogo temporariamente`);
-                raw = cleaned;
-            }
-        }
-    }
-    const url = normalizePlayUrl(raw, t.config && t.config.url);
-    if (url) {
-        t.url = url;
-        t.urlAt = Date.now();
-    }
-    return url;
-}
-
-function resolveDirectTicket(t) {
-    const age = t.urlAt ? Date.now() - t.urlAt : Infinity;
-    const shortPlay = /\/play\/link\/|play_token|\/play\/live\.php/i.test(String(t.url || ''));
-    if (t.url && !shortPlay) return Promise.resolve(t.url);
-    if (t.url && shortPlay && age < 10000) return Promise.resolve(t.url); // MUDOU DE 15000 PARA 10000
-    if (!t.pending) {
-        t.url = null;
-        t.pending = buildDirectUrl(t).finally(() => { t.pending = null; });
-    }
-    return t.pending;
-}
-
-app.get('/live/:ticket', async (req, res) => {
-    let ticket = req.params.ticket || '';
-    ticket = ticket.replace(/\.(m3u8|ts)$/i, '');
-    const table = global.directTickets;
-    const t = table && table.get(ticket);
-    if (!t || t.exp < Date.now()) {
-        if (table) table.delete(ticket);
-        return res.status(404).type('text/plain').send('expired');
-    }
-    t.exp = Date.now() + 6 * 60 * 60 * 1000;
-    try {
-        const url = await resolveDirectTicket(t);
-        if (!url) {
-            console.error(`[DIRECT] Sem URL para ${ticket}`);
-            return res.status(502).type('text/plain').send('nolink');
-        }
-        if (req.method === 'HEAD') {
-            console.log(`[DIRECT] ${ticket} HEAD (sonda, sem abrir o portal)`);
-            res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': '0', 'Cache-Control': 'no-store' });
-            return res.end();
-        }
-        if (isLiveSingleFetch(req)) {
-            console.log(`[DIRECT] ${ticket} 302 direto (${(req.headers['user-agent'] || '').slice(0, 40)}) → ${url.substring(0, 80)}`);
-            return directRedirect(res, url);
-        }
-        if (!t.probed) {
-            t.probed = true;
-            console.log(`[DIRECT] ${ticket} 1ª sonda, link guardado`);
-            return directProbe(res);
-        }
-        if (!t.redirected) {
-            t.redirected = true;
-            console.log(`[DIRECT] ${ticket} 302 play → ${url.substring(0, 80)}`);
-            return directRedirect(res, url);
-        }
-        console.log(`[DIRECT] ${ticket} sonda extra, não abre segunda ligação`);
-        return directProbe(res);
-    } catch (e) {
-        console.error(`[DIRECT] ${e.message}`);
-        if (!res.headersSent) res.status(502).type('text/plain').send('error');
-    }
-});
-
-setInterval(() => {
-    if (!global.directTickets) return;
-    const now = Date.now();
-    for (const [k, t] of global.directTickets) {
-        if (!t || t.exp < now) global.directTickets.delete(k);
-    }
-}, 60000);
-
 
 // Página de Configuração (inalterada)
 app.get("/", (req, res) => res.redirect("/configure"));
@@ -1567,34 +1403,28 @@ app.post("/get-categories", async (req, res) => {
             try {
                 const auth = await engine.authenticate(listConfig, listConfig.proxy);
                 if (auth) {
-                    const opts = engine.getAxiosOpts(listConfig, { headers: auth.authData.headers, timeout: 15000 });
+                    const opts = engine.getAxiosOpts(listConfig, { headers: auth.authData.headers, timeout: 5000 });
                     const apiBase = auth.api;
 
                     const fetchStalkerCategories = async (type, action) => {
-    try {
-        const resp = await axios.get(
-            `${apiBase}type=${type}&action=${action}&JsHttpRequest=1-0`, // <-- SEM SN E SEM TOKEN
-            opts
-        );
-        const data = resp.data?.js?.data || resp.data?.js || [];
-        if (data && data.error) return []; // Se der erro, devolve vazio
-        const items = Array.isArray(data) ? data : Object.values(data);
-        return items.map(g => g.title || g.name).filter(Boolean);
-    } catch (e) {
-        return [];
-    }
-};
+                        try {
+                            const resp = await axios.get(
+                                `${apiBase}type=${type}&action=${action}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`,
+                                opts
+                            );
+                            const data = resp.data?.js?.data || resp.data?.js || [];
+                            const items = Array.isArray(data) ? data : Object.values(data);
+                            return items.map(g => g.title || g.name).filter(Boolean);
+                        } catch (e) {
+                            return [];
+                        }
+                    };
 
-// PEDIDOS SEQUENCIAIS (um de cada vez, sem Promise.all)
-tvCategories = await fetchStalkerCategories('itv', 'get_genres');
-if (tvCategories.length === 0) tvCategories = await fetchStalkerCategories('itv', 'get_categories');
-
-movieCategories = await fetchStalkerCategories('vod', 'get_categories');
-if (movieCategories.length === 0) movieCategories = await fetchStalkerCategories('vod', 'get_genres');
-
-seriesCategories = await fetchStalkerCategories('series', 'get_categories');
-if (seriesCategories.length === 0) seriesCategories = await fetchStalkerCategories('series', 'get_genres');
-                  
+                    [tvCategories, movieCategories, seriesCategories] = await Promise.all([
+                        fetchStalkerCategories('itv', 'get_genres'),
+                        fetchStalkerCategories('vod', 'get_categories'),
+                        fetchStalkerCategories('series', 'get_categories')
+                    ]);
                 }
             } catch (e) {
                 console.error("Erro Stalker ao obter categorias:", e.message);
