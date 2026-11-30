@@ -711,8 +711,8 @@ async getStreams(type, id, configBase64, host) {
         // TV → /meta/ (META-SHIELD trata dos pedidos duplos do Tizen)
         // Filme/Série → URL directa do portal, sem tocar no servidor (zero banda)
         const finalUrl = (type === 'tv')
-            ? `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(realCmd)}?type=${type}`
-            : cleanUrl;
+    ? `https://${host}/live/${encodeURIComponent(realCmd)}?type=${type}&config=${encodeURIComponent(configBase64)}&lIdx=${lIdx}`
+    : cleanUrl;
         streams.push({ name: '🟢 ' + name, url: finalUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
         directAdded = true;
     }
