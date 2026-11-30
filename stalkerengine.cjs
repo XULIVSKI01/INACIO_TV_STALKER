@@ -14,7 +14,7 @@ const CACHE_TTL = 10 * 60 * 1000;
 // ============================================================
 async function authenticate(config, proxyUrl = null) {
     const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
-    const cleanBase = config.url.trim().replace(/\/+$/, "").replace(/\/c$/i, "");
+    const cleanBase = config.url.trim().replace(/\/$/, "");
     const cacheKey = `auth_${cleanBase}_${mac}`;
 
     if (authCache.has(cacheKey)) {
@@ -112,51 +112,42 @@ for (const path of classicPaths) {
     return null;
 }
 
-function invalidateAuth(config) {
-    if (!config || !config.url) return;
-    const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
-    const cleanBase = String(config.url).trim().replace(/\/$/, "");
-    authCache.delete(`auth_${cleanBase}_${mac}`);
-}
-
 // ============================================================
 // 2. CRIAÇÃO DE LINK (create_link unificado)
 // ============================================================
-async function createStreamLink(auth, config, stalkerCmd, type, sNum = null, options = {}) {
+async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
     const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
     const seriesParam = sNum ? `&series=${sNum}` : '';
-    
-    // ✅ A CORREÇÃO: Se pedirmos noLinkCheck, não enviamos o force_ch_link_check
-    const chCheck = (type === "tv" && !options.noLinkCheck) ? "&force_ch_link_check=1" : "";
+    const chCheck = type === "tv" ? "&force_ch_link_check=1" : "";
     const realCmd = stalkerCmd;
 
     const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }, config.proxy);
 
-    const variants = [];
-
-    // ✅ A CORREÇÃO: Se pedirmos preferLongLived, colocamos o long_lived primeiro
-    if (options.preferLongLived) {
-        variants.push({ url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` });
-    }
-
-    // Variantes antigas (ficam como fallback)
-    variants.push(
+    // Lista de variantes, por ordem de tentativa
+    const variants = [
+        // 1. cmd sem long_lived (o que funciona no HuggingFace)
         { url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` },
+        // 2. cmd com long_lived
         { url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` },
+        // 3. video_id sem long_lived
         { url: () => `${auth.api}type=${cmdType}&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` },
+        // 4. video_id com long_lived
         { url: () => `${auth.api}type=${cmdType}&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` }
-    );
+    ];
 
+    // Séries — variantes adicionais
     if (type === "series") {
         variants.push({ url: () => `${auth.api}type=series&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` });
         variants.push({ url: () => `${auth.api}type=series&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` });
     }
 
+    // Filmes e séries — movie_id
     if (type === "series" || type === "movie") {
         variants.push({ url: () => `${auth.api}type=vod&action=create_link&movie_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-0` });
         variants.push({ url: () => `${auth.api}type=vod&action=create_link&movie_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-0` });
     }
 
+    // Tentar cada variante até uma devolver URL válido
     for (const v of variants) {
         try {
             const res = await axios.get(v.url(), opts).catch(() => ({}));
@@ -558,7 +549,6 @@ async function tryFfmpegExact(urlToPlay, auth, config, type, res, sessions, stre
 // ============================================================
 module.exports = {
     authenticate,
-    invalidateAuth,
     createStreamLink,
     startFfmpegRelay,
     generateFiller,
