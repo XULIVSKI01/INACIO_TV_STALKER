@@ -1,4 +1,4 @@
-/// 1° Repositorio addon.cjs – universal e estável
+// 1° Repositorio addon.cjs – universal e estável
 const axios = require("axios");
 const crypto = require("crypto");
 const https = require('https'); 
@@ -16,19 +16,6 @@ function getCache(key) {
 }
 function setCache(key, data, ttlMinutes = 30) {
     memCache[key] = { data, expire: Date.now() + (ttlMinutes * 60 * 1000) };
-}
-
-// Bilhete curto. A TV abre /live/<id> e recebe um 302 para o portal.
-function mintDirectTicket(data) {
-    if (!global.directTickets) global.directTickets = new Map();
-    const ticket = crypto.randomBytes(12).toString('hex');
-    global.directTickets.set(ticket, {
-        ...data,
-        exp: Date.now() + 10 * 60 * 1000,
-        url: null,
-        pending: null
-    });
-    return ticket;
 }
 
 function cleanTitle(title) {
@@ -112,228 +99,217 @@ const addon = {
     async authenticate(config) {
         return await engine.authenticate(config, config.proxy);
     },
-    
+
     async getManifest(configBase64) {
-    console.log("[MANIFEST] Pedido de Manifest recebido.");
-    const cacheKey = `manifest_${configBase64}`;
-    const cached = getCache(cacheKey); if (cached) return cached;
-    const lists = this.parseConfig(configBase64);
-    let catalogs = [];
-    await Promise.all(lists.map(async (l, i) => {
-        let tvG = []; let movG = []; let serG = []; // ✅ Removido "Predefinido"
-        try {
-            if (l.type === 'xtream') {
-                const b = l.url.trim().replace(/\/$/, "");
-                const api = `${b}/player_api.php?username=${encodeURIComponent(l.user)}&password=${encodeURIComponent(l.pass)}`;
-                const f = async (a) => { 
-                    try {
-                        const r = await axios.get(`${api}&action=${a}`, this.getAxiosOpts(l, { timeout: 5000 })); 
-                        return Array.isArray(r.data) ? r.data.map(g => g.category_name) : []; 
-                    } catch(e) { return []; }
-                };
-                const [c1, c2, c3] = await Promise.all([f('get_live_categories'), f('get_vod_categories'), f('get_series_categories')]);
-                tvG = tvG.concat(c1); movG = movG.concat(c2); serG = serG.concat(c3);
-            } else {
-                const auth = await this.authenticate(l);
-                if (auth) {
-                    const fetchSt = async (t, a, fb) => {
+        console.log("[MANIFEST] Pedido de Manifest recebido.");
+        const cacheKey = `manifest_${configBase64}`;
+        const cached = getCache(cacheKey); if (cached) return cached;
+        const lists = this.parseConfig(configBase64);
+        let catalogs = [];
+        await Promise.all(lists.map(async (l, i) => {
+            let tvG = ["Predefinido"]; let movG = ["Predefinido"]; let serG = ["Predefinido"];
+            try {
+                if (l.type === 'xtream') {
+                    const b = l.url.trim().replace(/\/$/, "");
+                    const api = `${b}/player_api.php?username=${encodeURIComponent(l.user)}&password=${encodeURIComponent(l.pass)}`;
+                    const f = async (a) => { 
                         try {
-                            let r = await axios.get(`${auth.api}type=${t}&action=${a}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 15000 }));
-                            let items = r.data?.js?.data || r.data?.js || [];
-                            if (items.error) items = [];
-                            if ((!items || (Array.isArray(items) && items.length === 0)) && fb) {
-                                r = await axios.get(`${auth.api}type=${t}&action=${fb}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 15000 }));
-                                items = r.data?.js?.data || r.data?.js || [];
-                                if (items.error) items = [];
-                            }
-                            return (Array.isArray(items) ? items : Object.values(items)).map(g => g.title || g.name).filter(Boolean);
+                            const r = await axios.get(`${api}&action=${a}`, this.getAxiosOpts(l, { timeout: 5000 })); 
+                            return Array.isArray(r.data) ? r.data.map(g => g.category_name) : []; 
                         } catch(e) { return []; }
                     };
-
-                    tvG = tvG.concat(await fetchSt('itv', 'get_genres', 'get_categories')); 
-                    movG = movG.concat(await fetchSt('vod', 'get_categories', 'get_genres')); 
-                    serG = serG.concat(await fetchSt('series', 'get_categories', 'get_genres'));
-                }
-            }
-        } catch(e) { console.error(`[MANIFEST ERROR] Falha ao carregar categorias da lista ${i}:`, e.message); }
-        
-        if (l.selectedCategories) {
-            const sel = l.selectedCategories;
-            const applySelections = (list, originalCats) => {
-                if (!list || list.length === 0) return originalCats;
-                const origSelected = new Set();
-                const origToCustom = {};
-                list.forEach(item => {
-                    if (typeof item === 'string') {
-                        origSelected.add(item);
-                        origToCustom[item] = item;
-                    } else if (item && item.original) {
-                        origSelected.add(item.original);
-                        origToCustom[item.original] = (item.custom && item.custom.trim()) ? item.custom.trim() : item.original;
+                    const [c1, c2, c3] = await Promise.all([f('get_live_categories'), f('get_vod_categories'), f('get_series_categories')]);
+                    tvG = tvG.concat(c1); movG = movG.concat(c2); serG = serG.concat(c3);
+                } else {
+                    const auth = await this.authenticate(l);
+                    if (auth) {
+                        const fetchSt = async (t, a, fb) => {
+                            try {
+                                let r;
+                                try {
+                                    r = await axios.get(`${auth.api}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                } catch (e) {
+                                    if (auth.apiAlt) {
+                                        r = await axios.get(`${auth.apiAlt}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                    } else throw e;
+                                }
+                                let items = r.data?.js?.data || r.data?.js || [];
+                                if ((!items || (Array.isArray(items) && items.length === 0)) && fb) {
+                                    try {
+                                        r = await axios.get(`${auth.api}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                    } catch (e) {
+                                        if (auth.apiAlt) {
+                                            r = await axios.get(`${auth.apiAlt}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                        } else throw e;
+                                    }
+                                    items = r.data?.js?.data || r.data?.js || [];
+                                }
+                                return (Array.isArray(items) ? items : Object.values(items)).map(g => g.title || g.name).filter(Boolean);
+                            } catch(e) { return []; }
+                        };
+                        const [g1, g2, g3] = await Promise.all([
+                            fetchSt('itv', 'get_genres', 'get_categories'), 
+                            fetchSt('vod', 'get_categories', 'get_genres'), 
+                            fetchSt('series', 'get_categories', 'get_genres')
+                        ]);
+                        tvG = tvG.concat(g1); movG = movG.concat(g2); serG = serG.concat(g3);
                     }
-                });
-                const filtered = originalCats.filter(cat => origSelected.has(cat));
-                if (filtered.length === 0 && originalCats.length > 0) {
-                    console.log(`[MANIFEST] Filtragem vazia — a devolver todas as categorias.`);
-                    return originalCats;
                 }
-                return filtered.map(cat => origToCustom[cat] || cat);
-            };
-            tvG = applySelections(sel.tv, tvG);
-            movG = applySelections(sel.movie, movG);
-            serG = applySelections(sel.series, serG);
-        }
+            } catch(e) { console.error(`[MANIFEST ERROR] Falha ao carregar categorias da lista ${i}:`, e.message); }
+            
+            if (l.selectedCategories) {
+                const sel = l.selectedCategories;
+                const applySelections = (list, originalCats) => {
+                    if (!list || list.length === 0) return originalCats;
+                    const origSelected = new Set();
+                    const origToCustom = {};
+                    list.forEach(item => {
+                        if (typeof item === 'string') {
+                            origSelected.add(item);
+                            origToCustom[item] = item;
+                        } else if (item && item.original) {
+                            origSelected.add(item.original);
+                            origToCustom[item.original] = (item.custom && item.custom.trim()) ? item.custom.trim() : item.original;
+                        }
+                    });
+                    const filtered = originalCats.filter(cat => origSelected.has(cat));
+                    if (filtered.length === 0 && originalCats.length > 0) {
+                        console.log(`[MANIFEST] Filtragem vazia — a devolver todas as categorias.`);
+                        return originalCats;
+                    }
+                    return filtered.map(cat => origToCustom[cat] || cat);
+                };
+                tvG = applySelections(sel.tv, tvG);
+                movG = applySelections(sel.movie, movG);
+                serG = applySelections(sel.series, serG);
+            }
 
-        // ✅ FILTRO: Remove "Predefinido" e "Default" que o portal possa devolver
-        const filterUndesired = (arr) => arr.filter(cat => {
-            const c = (cat || '').trim().toLowerCase();
-            return c !== 'predefinido' && c !== 'default';
-        });
-        tvG = filterUndesired(tvG);
-        movG = filterUndesired(movG);
-        serG = filterUndesired(serG);
+            const uniqueTv = [...new Set(tvG.filter(Boolean))];
+            const uniqueMov = [...new Set(movG.filter(Boolean))];
+            const uniqueSer = [...new Set(serG.filter(Boolean))];
 
-        // ✅ FALLBACK: Se o portal falhar e não devolver nada, mete "All" para a aba não desaparecer
-        if (tvG.length === 0) tvG.push("All");
-        if (movG.length === 0) movG.push("All");
-        if (serG.length === 0) serG.push("All");
-
-        const uniqueTv = [...new Set(tvG.filter(Boolean))];
-        const uniqueMov = [...new Set(movG.filter(Boolean))];
-        const uniqueSer = [...new Set(serG.filter(Boolean))];
-        console.log(`[MANIFEST] Lista ${i} categorias TV=${uniqueTv.length} filmes=${uniqueMov.length} séries=${uniqueSer.length}`);
-
-        if (uniqueTv.length > 0) {
-            catalogs.push({ type: "tv", id: `cat_${i}`, name: l.name || `Lista ${i+1}`, extra: [{ name: "genre", options: uniqueTv }, { name: "skip" }] });
-        }
-        if (uniqueMov.length > 0) {
-            catalogs.push({ type: "movie", id: `mov_${i}`, name: `${l.name || `Lista ${i+1}`} 🎬`, extra: [{ name: "genre", options: uniqueMov }, { name: "skip" }] });
-        }
-        if (uniqueSer.length > 0) {
-            catalogs.push({ type: "series", id: `ser_${i}`, name: `${l.name || `Lista ${i+1}`} 🍿`, extra: [{ name: "genre", options: uniqueSer }, { name: "skip" }] });
-        }
-    }));
-    const addonName = lists.map(l => l.name).filter(Boolean).join(" + ") || "XuloV Hub";
-    const m = { id: "org.xulov.stalker", version: "5.3.0", name: addonName, resources: ["catalog", "stream", "meta"], types: ["tv", "movie", "series"], idPrefixes: ["xlv:"], catalogs: catalogs };
-    setCache(cacheKey, m, 60); 
-    console.log("[MANIFEST] Manifest gerado com sucesso.");
-    return m;
-},
+            if (uniqueTv.length > 0) {
+                catalogs.push({ type: "tv", id: `cat_${i}`, name: l.name || `Lista ${i+1}`, extra: [{ name: "genre", options: uniqueTv }, { name: "skip" }] });
+            }
+            if (uniqueMov.length > 0) {
+                catalogs.push({ type: "movie", id: `mov_${i}`, name: `${l.name || `Lista ${i+1}`} 🎬`, extra: [{ name: "genre", options: uniqueMov }, { name: "skip" }] });
+            }
+            if (uniqueSer.length > 0) {
+                catalogs.push({ type: "series", id: `ser_${i}`, name: `${l.name || `Lista ${i+1}`} 🍿`, extra: [{ name: "genre", options: uniqueSer }, { name: "skip" }] });
+            }
+        }));
+        const addonName = lists.map(l => l.name).filter(Boolean).join(" + ") || "XuloV Hub";
+        const m = { id: "org.xulov.stalker", version: "5.3.0", name: addonName, resources: ["catalog", "stream", "meta"], types: ["tv", "movie", "series"], idPrefixes: ["xlv:"], catalogs: catalogs };
+        setCache(cacheKey, m, 60); 
+        console.log("[MANIFEST] Manifest gerado com sucesso.");
+        return m;
+    },
     
     async getCatalog(type, id, extra, configBase64) {
-    const normalize = (str) => (str || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    console.log(`[CATALOG] Pedido: type=${type}, id=${id}, genre=${extra.genre || 'N/A'}, skip=${extra.skip || 0}`);
-    const lists = this.parseConfig(configBase64);
-    const lIdx = parseInt(id.split('_')[1]);
-    const config = lists[lIdx]; if (!config) return { metas: [] };
+        const normalize = (str) => (str || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        console.log(`[CATALOG] Pedido: type=${type}, id=${id}, genre=${extra.genre || 'N/A'}, skip=${extra.skip || 0}`);
+        const lists = this.parseConfig(configBase64);
+        const lIdx = parseInt(id.split('_')[1]);
+        const config = lists[lIdx]; if (!config) return { metas: [] };
 
-    const listSig = crypto.createHash('md5').update(config.url).digest('hex').substring(0,4);
-    const skip = parseInt(extra.skip) || 0;
-    let effectiveGenre = (extra.genre === 'Predefinido' || extra.genre === 'Default') ? null : extra.genre;
-    if (effectiveGenre && config.selectedCategories) {
-        const listType = type === 'tv' ? 'tv' : (type === 'movie' ? 'movie' : 'series');
-        const items = config.selectedCategories[listType] || [];
-        for (const item of items) {
-            if (item && typeof item === 'object' && item.original) {
-                const custom = (item.custom && item.custom.trim()) ? item.custom.trim() : item.original;
-                if (custom === effectiveGenre) {
-                    effectiveGenre = item.original;
-                    break;
+        const listSig = crypto.createHash('md5').update(config.url).digest('hex').substring(0,4);
+        const skip = parseInt(extra.skip) || 0;
+        let effectiveGenre = (extra.genre === 'Predefinido' || extra.genre === 'Default') ? null : extra.genre;
+        if (effectiveGenre && config.selectedCategories) {
+            const listType = type === 'tv' ? 'tv' : (type === 'movie' ? 'movie' : 'series');
+            const items = config.selectedCategories[listType] || [];
+            for (const item of items) {
+                if (item && typeof item === 'object' && item.original) {
+                    const custom = (item.custom && item.custom.trim()) ? item.custom.trim() : item.original;
+                    if (custom === effectiveGenre) {
+                        effectiveGenre = item.original;
+                        break;
+                    }
                 }
             }
         }
-    }
-    let metas = [];
-    try {
-        if (config.type === 'm3u') {
-            const channels = await parseM3U(config.m3uUrl, config);
-            const genre = effectiveGenre;
-            const filtered = genre ? channels.filter(c => c.group === genre) : channels;
-            const pageItems = filtered.slice(skip, skip + 100);
-            metas = pageItems.map((c) => ({
-                id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(c.url)}:${encodeURIComponent(c.name)}:${encodeURIComponent(c.logo || '')}`,
-                name: c.name,
-                type: 'tv',
-                poster: c.logo,
-                posterShape: 'landscape'
-            }));
-            return { metas };
-        }
-        if (config.type === 'xtream') {
-            const b = config.url.trim().replace(/\/$/, "");
-            const cacheKey = `xtream_${b}_${config.user}_${type}_${extra.genre || 'N/A'}`;
-            let xtreamData;
-            if (catalogCache[cacheKey] && (Date.now() - catalogCache[cacheKey].lastUpdate < CACHE_TTL)) {
-                xtreamData = catalogCache[cacheKey].data;
+        let metas = [];
+        try {
+            if (config.type === 'm3u') {
+                const channels = await parseM3U(config.m3uUrl, config);
+                const genre = effectiveGenre;
+                const filtered = genre ? channels.filter(c => c.group === genre) : channels;
+                const pageItems = filtered.slice(skip, skip + 100);
+                metas = pageItems.map((c) => ({
+                    id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(c.url)}:${encodeURIComponent(c.name)}:${encodeURIComponent(c.logo || '')}`,
+                    name: c.name,
+                    type: 'tv',
+                    poster: c.logo,
+                    posterShape: 'landscape'
+                }));
+                return { metas };
+            }
+            if (config.type === 'xtream') {
+                const b = config.url.trim().replace(/\/$/, "");
+                const cacheKey = `xtream_${b}_${config.user}_${type}_${extra.genre || 'N/A'}`;
+                let xtreamData;
+                if (catalogCache[cacheKey] && (Date.now() - catalogCache[cacheKey].lastUpdate < CACHE_TTL)) {
+                    xtreamData = catalogCache[cacheKey].data;
+                } else {
+                    const api = `${b}/player_api.php?username=${encodeURIComponent(config.user)}&password=${encodeURIComponent(config.pass)}`;
+                    let act = type === "tv" ? "get_live_streams" : (type === "movie" ? "get_vod_streams" : "get_series");
+                    if (effectiveGenre) {
+                        const cAct = type === "tv" ? "get_live_categories" : (type === "movie" ? "get_vod_categories" : "get_series_categories");
+                        const cRes = await axios.get(`${api}&action=${cAct}`, this.getAxiosOpts(config, {timeout: 5000}));
+                        const cat = (cRes.data || []).find(c => normalize(c.category_name) === normalize(effectiveGenre));
+                        if (cat) act += `&category_id=${cat.category_id}`;
+                    }
+                    const res = await axios.get(`${api}&action=${act}`, this.getAxiosOpts(config, {timeout: 10000}));
+                    xtreamData = Array.isArray(res.data) ? res.data : [];
+                    catalogCache[cacheKey] = { data: xtreamData, lastUpdate: Date.now() };
+                }
+                metas = xtreamData.slice(skip, skip + 100).map(item => ({
+                    id: `xlv:${lIdx}_${listSig}:${item.stream_id || item.series_id}${type === 'movie' ? '.' + (item.container_extension || 'mp4') : ''}:${encodeURIComponent(item.name || item.title)}:${encodeURIComponent(item.stream_icon || item.cover || '')}`,
+                    name: item.name || item.title, type: type, poster: item.stream_icon || item.cover, posterShape: type === "tv" ? "landscape" : "poster"
+                }));
             } else {
-                const api = `${b}/player_api.php?username=${encodeURIComponent(config.user)}&password=${encodeURIComponent(config.pass)}`;
-                let act = type === "tv" ? "get_live_streams" : (type === "movie" ? "get_vod_streams" : "get_series");
+                const sType = type === "tv" ? "itv" : (type === "movie" ? "vod" : "series");
+                const auth = await this.authenticate(config);
+                if (!auth) return { metas: [] };
+
+                const safeApi = auth.api;
+                const altApi = auth.apiAlt || null;
+
+                let catP = "";
                 if (effectiveGenre) {
-                    const cAct = type === "tv" ? "get_live_categories" : (type === "movie" ? "get_vod_categories" : "get_series_categories");
-                    const cRes = await axios.get(`${api}&action=${cAct}`, this.getAxiosOpts(config, {timeout: 5000}));
-                    const cat = (cRes.data || []).find(c => normalize(c.category_name) === normalize(effectiveGenre));
-                    if (cat) act += `&category_id=${cat.category_id}`;
-                }
-                const res = await axios.get(`${api}&action=${act}`, this.getAxiosOpts(config, {timeout: 10000}));
-                xtreamData = Array.isArray(res.data) ? res.data : [];
-                catalogCache[cacheKey] = { data: xtreamData, lastUpdate: Date.now() };
-            }
-            metas = xtreamData.slice(skip, skip + 100).map(item => ({
-                id: `xlv:${lIdx}_${listSig}:${item.stream_id || item.series_id}${type === 'movie' ? '.' + (item.container_extension || 'mp4') : ''}:${encodeURIComponent(item.name || item.title)}:${encodeURIComponent(item.stream_icon || item.cover || '')}`,
-                name: item.name || item.title, type: type, poster: item.stream_icon || item.cover, posterShape: type === "tv" ? "landscape" : "poster"
-            }));
-        } else {
-            const sType = type === "tv" ? "itv" : (type === "movie" ? "vod" : "series");
-            const auth = await this.authenticate(config);
-            if (!auth) return { metas: [] };
-
-            const safeApi = auth.api;
-            const altApi = auth.apiAlt || null;
-
-            let catP = "";
-            if (effectiveGenre) {
-                const actions = sType === "itv" ? ["get_genres", "get_categories"] : ["get_categories", "get_genres"];
-                let cats = [];
-                for (const act of actions) {
-                    try {
-                        let cRes;
+                    const actions = sType === "itv" ? ["get_genres", "get_categories"] : ["get_categories", "get_genres"];
+                    let cats = [];
+                    for (const act of actions) {
                         try {
-                            cRes = await axios.get(`${safeApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
-                        } catch (e) {
-                            if (altApi) cRes = await axios.get(`${altApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
-                            else continue;
-                        }
-                        const found = cRes.data?.js?.data || cRes.data?.js || [];
-                        const tempCats = Array.isArray(found) ? found : Object.values(found);
-                        if (tempCats.length > 0) { cats = tempCats; break; }
-                    } catch(e) { continue; }
+                            let cRes;
+                            try {
+                                cRes = await axios.get(`${safeApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
+                            } catch (e) {
+                                if (altApi) cRes = await axios.get(`${altApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
+                                else continue;
+                            }
+                            const found = cRes.data?.js?.data || cRes.data?.js || [];
+                            const tempCats = Array.isArray(found) ? found : Object.values(found);
+                            if (tempCats.length > 0) { cats = tempCats; break; }
+                        } catch(e) { continue; }
+                    }
+                    const cat = cats.find(c => normalize(c.title || c.name) === normalize(effectiveGenre));
+                    if (cat) catP = sType === "itv" ? `&genre=${cat.id}` : `&category=${cat.id}`;
                 }
-                const cat = cats.find(c => normalize(c.title || c.name) === normalize(effectiveGenre));
-                if (cat) catP = sType === "itv" ? `&genre=${cat.id}` : `&category=${cat.id}`;
-            }
 
-            const sAct = "get_ordered_list";
-            const chCheckCat = "";
-            const fullKey = `stalker_full_${config.url}_${type}_${effectiveGenre || 'all'}`;
+                const sAct = "get_ordered_list";
+                const chCheckCat = type === "tv" ? "&force_ch_link_check=1" : "";
+                const fullKey = `stalker_full_${config.url}_${type}_${effectiveGenre || 'all'}`;
 
-            if (!global.pendingCatalogRequests) global.pendingCatalogRequests = {};
-            if (global.pendingCatalogRequests[fullKey]) {
-                console.log(`[STALKER] Pedido pendente para ${fullKey}. A aguardar resposta...`);
-                try { return await global.pendingCatalogRequests[fullKey]; } catch(e) { return { metas: [] }; }
-            }
-
-            const fetchPromise = (async () => {
                 const self = this;
-                const fetchPage = async (p, customAuth = null) => {
-                    const currentAuth = customAuth || auth;
-                    const currentApi = currentAuth.api;
+                const fetchPage = async (p) => {
                     try {
                         let res;
                         try {
-                            res = await axios.get(`${currentApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: currentAuth.authData.headers, timeout: 6000 }));
+                            res = await axios.get(`${safeApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
                         } catch (e) {
                             if (altApi) {
-                                res = await axios.get(`${altApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: currentAuth.authData.headers, timeout: 6000 }));
+                                res = await axios.get(`${altApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
                             } else return [];
                         }
                         const raw = res.data?.js?.data || res.data?.js || [];
@@ -342,38 +318,18 @@ const addon = {
                 };
 
                 let cached = catalogCache[fullKey];
-                if (cached && cached.data && cached.data.length === 0) {
-                    delete catalogCache[fullKey]; 
-                    cached = null;
-                }
-
                 if (!cached || (Date.now() - cached.lastUpdate > CACHE_TTL)) {
-                    console.log(`[STALKER] A carregar páginas iniciais: ${type}/${effectiveGenre || 'all'}`);
-                    
-                    let [p1, p2, p3] = await Promise.all([fetchPage(1), fetchPage(2), fetchPage(3)]);
-                    let initial = [...p1, ...p2, ...p3];
+                    console.log(`[STALKER] A carregar páginas 1-5 em paralelo: ${type}/${effectiveGenre || 'all'}`);
+                    const [p1, p2, p3, p4, p5] = await Promise.all([fetchPage(1), fetchPage(2), fetchPage(3), fetchPage(4), fetchPage(5)]);
+                    const initial = [...p1, ...p2, ...p3, ...p4, ...p5];
+                    catalogCache[fullKey] = { data: initial, lastUpdate: Date.now(), complete: (p5.length === 0) };
+                    cached = catalogCache[fullKey];
+                    console.log(`[STALKER] Primeiras 5 páginas: ${initial.length} itens`);
 
-                    if (initial.length === 0) {
-                        console.log(`[STALKER] Catálogo vazio. A forçar nova autenticação...`);
-                        engine.invalidateAuth(config);
-                        const newAuth = await this.authenticate(config);
-                        if (newAuth) {
-                            [p1, p2, p3] = await Promise.all([fetchPage(1, newAuth), fetchPage(2, newAuth), fetchPage(3, newAuth)]);
-                            initial = [...p1, ...p2, ...p3];
-                        }
-                    }
-                    
-                    if (initial.length > 0) {
-                        catalogCache[fullKey] = { data: initial, lastUpdate: Date.now(), complete: false };
-                        cached = catalogCache[fullKey];
-                    } else {
-                        return { metas: [] }; 
-                    }
-
-                    if (initial.length > 0) {
+                    if (!cached.complete) {
                         (async () => {
                             const more = [];
-                            for (let p = 4; p <= 50; p++) {
+                            for (let p = 6; p <= 50; p++) {
                                 const items = await fetchPage(p);
                                 if (items.length === 0) break;
                                 more.push(...items);
@@ -381,45 +337,33 @@ const addon = {
                                     catalogCache[fullKey].data = initial.concat(more);
                                 }
                             }
-                            if (catalogCache[fullKey]) catalogCache[fullKey].complete = true;
+                            if (catalogCache[fullKey]) {
+                                catalogCache[fullKey].complete = true;
+                                console.log(`[STALKER] Background completo: ${catalogCache[fullKey].data.length} itens totais`);
+                            }
                         })();
                     }
+                } else if (!cached.complete) {
+                    console.log(`[STALKER] Cache parcial: ${cached.data.length} itens (background a carregar)`);
                 }
 
-                const metas = (cached.data || []).slice(skip, skip + 100).map(m => {
-    let targetId = m.cmd || m.id;
-    if (type === "tv" && /\/play\/link\/|play_token|\/play\/live\.php/i.test(String(targetId || ''))) {
-        // ✅ A CORREÇÃO: Se já for URL completa, NÃO converter para localhost
-        if (!targetId.startsWith('http')) {
-            const linkId = String(targetId).match(/\/play\/link\/([0-9a-f-]{8,})/i);
-            targetId = linkId ? `ffmpeg http://localhost/ch/${linkId[1]}_` : targetId;
-        }
-    }
-    return {
-        id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(targetId)}:${encodeURIComponent(m.name || m.title)}:${encodeURIComponent(m.logo || m.screenshot_uri || '')}`,
-        name: m.name || m.title,
-        type: type,
-        poster: m.logo || m.screenshot_uri,
-        posterShape: type === "tv" ? "landscape" : "poster"
-    };
-});
-                
-                return { metas };
-            })();
-
-            global.pendingCatalogRequests[fullKey] = fetchPromise;
-            try {
-                return await fetchPromise;
-            } finally {
-                delete global.pendingCatalogRequests[fullKey];
+                metas = (cached.data || []).slice(skip, skip + 100).map(m => {
+                    let targetId = m.cmd || m.id;
+                    return {
+                        id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(targetId)}:${encodeURIComponent(m.name || m.title)}:${encodeURIComponent(m.logo || m.screenshot_uri || '')}`,
+                        name: m.name || m.title,
+                        type: type,
+                        poster: m.logo || m.screenshot_uri,
+                        posterShape: type === "tv" ? "landscape" : "poster"
+                    };
+                });
             }
+        } catch (e) { 
+            console.error(`[CATALOG ERROR] Erro ao carregar catálogo:`, e.message); 
+            if (e.response && e.response.status === 400) console.error(`[DEBUG 400] O portal rejeitou este URL exato:`, e.config?.url || e.response?.config?.url);
         }
-    } catch (e) { 
-        console.error(`[CATALOG ERROR] Erro ao carregar catálogo:`, e.message); 
-        if (e.response && e.response.status === 400) console.error(`[DEBUG 400] O portal rejeitou este URL exato:`, e.config?.url || e.response?.config?.url);
-    }
-    return { metas };
-},
+        return { metas };
+    },
 
     async getMeta(type, id, configBase64) {
         console.log(`[META] Pedido: type=${type}, id=${id}`);
@@ -534,33 +478,19 @@ const addon = {
                     }
                 } else {
                     const auth = await this.authenticate(config);
-if (auth) {
-    const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-    const opts = engine.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 });
+                    if (auth) {
+                        const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                        const opts = engine.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 });
 
-    let rFirst = await axios.get(`${apiBase}&type=series&action=get_ordered_list&movie_id=${sId}`, opts);
-    let levels = rFirst.data?.js?.data || rFirst.data?.js || [];
-    levels = Array.isArray(levels) ? levels : Object.values(levels);
+                        let rFirst = await axios.get(`${apiBase}&type=series&action=get_ordered_list&movie_id=${sId}`, opts);
+                        let levels = rFirst.data?.js?.data || rFirst.data?.js || [];
+                        levels = Array.isArray(levels) ? levels : Object.values(levels);
 
-    if (levels.length === 0) {
-        let rSecond = await axios.get(`${apiBase}&type=vod&action=get_ordered_list&movie_id=${sId}`, opts);
-        let levelsSecond = rSecond.data?.js?.data || rSecond.data?.js || [];
-        levels = Array.isArray(levelsSecond) ? levelsSecond : Object.values(levelsSecond);
-    }
-
-    // ✅ A CORREÇÃO: Se não encontrou episódios, pode ser token expirado. Limpa e tenta de novo!
-    if (levels.length === 0) {
-        console.log(`[META] Sem episódios. Token expirou? A forçar nova autenticação...`);
-        engine.invalidateAuth(config);
-        const newAuth = await this.authenticate(config);
-        if (newAuth) {
-            const newApiBase = `${newAuth.api}sn=${newAuth.authData.sn}&token=${newAuth.token}&JsHttpRequest=1-0`;
-            const newOpts = engine.getAxiosOpts(config, { headers: newAuth.authData.headers, timeout: 10000 });
-            const rRetry = await axios.get(`${newApiBase}&type=series&action=get_ordered_list&movie_id=${sId}`, newOpts);
-            levels = rRetry.data?.js?.data || rRetry.data?.js || [];
-            levels = Array.isArray(levels) ? levels : Object.values(levels);
-        }
-    }
+                        if (levels.length === 0) {
+                            let rSecond = await axios.get(`${apiBase}&type=vod&action=get_ordered_list&movie_id=${sId}`, opts);
+                            let levelsSecond = rSecond.data?.js?.data || rSecond.data?.js || [];
+                            levels = Array.isArray(levelsSecond) ? levelsSecond : Object.values(levelsSecond);
+                        }
 
                         for (let i = 0; i < levels.length; i++) {
                             let item = levels[i];
@@ -695,10 +625,7 @@ async getStreams(type, id, configBase64, host) {
         if (config?.useDirect !== false) {
             const b = config.url.trim().replace(/\/$/, "");
             if (type === 'tv') {
-                const raw = `${b}/${config.user}/${config.pass}/${sId}`;
-                const ticket = mintDirectTicket({ kind: 'url', direct: raw, config });
-                streams.push({ name: name, url: `https://${host}/live/${ticket}`, title: `📺 Directo TV`, behaviorHints: { notWebReady: true } });
-                directAdded = true;
+                streams.push({ name: name, url: `${b}/${config.user}/${config.pass}/${sId}`, title: `📺 Directo TV`, behaviorHints: { notWebReady: true }, contentType: 'video/mp2t' });
             } else if (type === 'movie') {
                 streams.push({ name: name, url: `${b}/movie/${config.user}/${config.pass}/${sId}`, title: `🎬 Directo Filme`, behaviorHints: { notWebReady: false } });
             } else if (type === 'series') {
@@ -708,68 +635,51 @@ async getStreams(type, id, configBase64, host) {
     } else if (config?.type === 'm3u') {
         const url = decodeURIComponent(sId);
         if (config?.useDirect !== false) {
-            const ticket = mintDirectTicket({ kind: 'url', direct: url, config });
-            streams.push({ name: name, url: `https://${host}/live/${ticket}`, title: '📺 Directo M3U', behaviorHints: { notWebReady: true } });
+            streams.push({ name: name, url: url, title: '📺 Directo M3U', behaviorHints: { notWebReady: true }, contentType: 'video/mp2t' });
             directAdded = true;
         }
     } else {
         try {
-            const decodedCmd = decodeURIComponent(sId);
-            let realCmd = decodedCmd;
-            let sNum = null;
-            if (decodedCmd.includes('|||')) {
-                const partsCmd = decodedCmd.split('|||');
-                realCmd = partsCmd[0];
-                sNum = partsCmd[1];
-            } else if (decodedCmd.includes('|')) {
-                const partsCmd = decodedCmd.split('|');
-                realCmd = partsCmd[0];
-                sNum = partsCmd[1];
-            }
+            let auth = await engine.authenticate(config, config.proxy);
+            if (auth) {
+                const decodedCmd = decodeURIComponent(sId);
+                let realCmd = decodedCmd;
+                let sNum = null;
+                if (decodedCmd.includes('|||')) {
+                    let partsCmd = decodedCmd.split('|||');
+                    realCmd = partsCmd[0];
+                    sNum = partsCmd[1];
+                } else if (decodedCmd.includes('|')) {
+                    let partsCmd = decodedCmd.split('|');
+                    realCmd = partsCmd[0];
+                    sNum = partsCmd[1];
+                }
 
-            // TV: o create_link só acontece quando a TV pede a playlist.
-            if (type === 'tv' && config?.useDirect !== false) {
-                const ticket = mintDirectTicket({ kind: 'stalker', config, cmd: realCmd, type: 'tv', sNum: null });
-                streams.push({
-                    name: '🟢 ' + name,
-                    title: '⚡ Directo TV',
-                    url: `https://${host}/live/${ticket}`,
-                    behaviorHints: { notWebReady: true }
-                });
-                directAdded = true;
-            } else if (config?.useDirect !== false) {
-let auth = await engine.authenticate(config, config.proxy);
-
-// ✅ CORREÇÃO: Se o auth falhar (ou estiver morto), limpa e tenta de novo
-if (!auth) {
-    engine.invalidateAuth(config);
-    auth = await engine.authenticate(config, config.proxy);
-}
-
-if (auth) {
                 const linkCacheKey = `${config.url}_${config.mac || ''}_${type}_${realCmd}_${sNum || ''}`;
                 let cmdUrl = null;
 
                 if (!global.pendingLinkRequests) global.pendingLinkRequests = {};
 
+                // 1) Cache curta (5s) — absorve a rajada paralela do Stremio
                 const cachedLink = global.streamLinkCache && global.streamLinkCache[linkCacheKey];
                 if (cachedLink && Date.now() - cachedLink.ts < 5000) {
                     cmdUrl = cachedLink.url;
                     console.log(`[LINK CACHE] Reutilizado para ${realCmd} (${Math.round((Date.now()-cachedLink.ts))}ms)`);
                 }
+                // 2) Se já há um create_link em curso para o mesmo canal → aguarda
                 else if (global.pendingLinkRequests[linkCacheKey]) {
                     console.log(`[LINK PENDING] A aguardar pedido em curso para ${realCmd}`);
                     try {
                         cmdUrl = await global.pendingLinkRequests[linkCacheKey];
                     } catch(e) { cmdUrl = null; }
                 }
+                // 3) Ninguém pediu ainda → cria agora
                 else {
                     console.log(`[LINK] A criar link para ${realCmd}...`);
                     const promise = (async () => {
                         let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
                         if (!url || url.trim() === "") {
-                            console.log(`[LINK] 1ª tentativa falhou. A limpar token e a repetir...`);
-                            engine.invalidateAuth(config);
+                            console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
                             const newAuth = await engine.authenticate(config, config.proxy);
                             if (newAuth) url = await engine.createStreamLink(newAuth, config, realCmd, type, sNum);
                         }
@@ -782,41 +692,53 @@ if (auth) {
                         delete global.pendingLinkRequests[linkCacheKey];
                     }
                     if (cmdUrl && typeof cmdUrl === 'string' && cmdUrl.trim() !== '') {
-                        if (!global.streamLinkCache) global.streamLinkCache = {};
-                        global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
-                        console.log(`[LINK] ✅ Link obtido para ${realCmd}`);
-                    }
-                }
+    if (!global.streamLinkCache) global.streamLinkCache = {};
+    global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
+    console.log(`[LINK] ✅ Link obtido para ${realCmd}`);
+}
+}
 
-                if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
-                    console.log(`[STREAMS] URL obtido: ${cmdUrl}`);
-                    const cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
-                    if (cleanUrl.includes('://')) {
-                        const titleStr = type === 'movie' ? '🎬 Directo Filme' : `🍿 Directo Série - ${name}`;
-                        streams.push({ name: '🟢 ' + name, url: cleanUrl, title: titleStr, behaviorHints: { notWebReady: false } });
-                        directAdded = true;
-                    }
-                } else {
-                    console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
-                }
+ if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
+    console.log(`[STREAMS] URL obtido: ${cmdUrl}`);
+    let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
+    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
+        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
+    }  
+
+   if (cleanUrl.includes('://')) {
+    if (config?.useDirect !== false) {
+        const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
+        // TV → /meta/ (META-SHIELD trata dos pedidos duplos do Tizen)
+        // Filme/Série → URL directa do portal, sem tocar no servidor (zero banda)
+        const finalUrl = (type === 'tv')
+            ? `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(realCmd)}?type=${type}`
+            : cleanUrl;
+        streams.push({ name: '🟢 ' + name, url: finalUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
+        directAdded = true;
+    }
+}
+  
+} else {
+    console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
+}
             }
-            }
-        } catch(e) {
-            console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message);
+        } catch(e) { 
+            console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
         }
 
-        if (!directAdded && type !== 'tv' && config?.useDirect !== false) {
-            let fallbackUrl = decodeURIComponent(sId).split('|||')[0].split('|')[0].replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
-            if (fallbackUrl.startsWith('http')) {
-                const titleStr = type === 'movie' ? '🎬 Directo Filme' : `🍿 Directo Série - ${name}`;
-                streams.push({ name: '🟢 ' + name, url: fallbackUrl, title: titleStr, behaviorHints: { notWebReady: false } });
+        if (!directAdded) {
+            if (config?.useDirect !== false) {
+                let fallbackUrl = decodeURIComponent(sId).split('|||')[0].split('|')[0].replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
+                if (fallbackUrl.startsWith('http')) {
+                    const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
+                    streams.push({ name: '🟢 ' + name, url: fallbackUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
+                }
             }
         }
     }
 
     const useProxy = config?.useProxy !== false;
-    // TV com Directo não leva o relay: senão a app, ao falhar, abre o /proxy e gasta a banda.
-    if (useProxy && !(type === 'tv' && directAdded)) {
+    if (useProxy) {
         const hint = config?.streamHint || '';
         const proxyTitle = (hint ? hint + ' ' : '') + 
                            (type === 'movie' ? '🎬 Proxy Estável' : (type === 'series' ? `🍿 Proxy Estável - ${name}` : '🔄 Proxy Estável'));
