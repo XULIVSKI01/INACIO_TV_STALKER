@@ -617,8 +617,15 @@ const addon = {
 
 
 async getStreams(type, id, configBase64, host) {
-    console.log(`[STREAMS] Pedido de stream: type=${type}, id=${id}`);
-    if (type === "series") await new Promise(resolve => setTimeout(resolve, 800));
+        console.log(`[STREAMS] Pedido de stream: type=${type}, id=${id}`);
+
+        // ✅ A CORREÇÃO DO CRASH: Ignora IDs do IMDB (tt...) e evita rebentar o servidor
+        if (!id || !id.startsWith('xlv:')) {
+            console.log(`[STREAMS] ID externo ignorado (sem bridge Cinemeta): ${id}`);
+            return { streams: [] };
+        }
+
+        if (type === "series") await new Promise(resolve => setTimeout(resolve, 800));
 
     const parts = id.split(":"); 
     const lIdxParts = parts[1].split("_");
