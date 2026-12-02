@@ -679,15 +679,18 @@ async getStreams(type, id, configBase64, host) {
 
             // ✅ A CORREÇÃO: Para TV, gera o bilhete e NÃO tenta fazer create_link
             if (type === 'tv' && config?.useDirect !== false) {
-                const ticket = mintDirectTicket({ kind: 'stalker', config, cmd: realCmd, type: 'tv', sNum: null });
-                streams.push({
-                    name: '🟢 ' + name,
-                    title: '⚡ Directo TV',
-                    url: `https://${host}/live/${ticket}?config=${encodeURIComponent(configBase64)}&lIdx=${lIdx}`,
-                    behaviorHints: { notWebReady: true },
-                    contentType: 'video/mp2t'
-                });
-                directAdded = true;
+    // ✅ Extrai apenas o UUID do canal (ignora o link completo)
+    const match = String(realCmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    const uuid = match ? match[1] : realCmd;
+    const ticket = mintDirectTicket({ kind: 'stalker', config, cmd: uuid, type: 'tv', sNum: null });
+    streams.push({
+        name: '🟢 ' + name,
+        title: '⚡ Directo TV',
+        url: `https://${host}/live/${ticket}?config=${encodeURIComponent(configBase64)}&lIdx=${lIdx}`,
+        behaviorHints: { notWebReady: true },
+        contentType: 'video/mp2t'
+    });
+    directAdded = true;
             } else if (config?.useDirect !== false) {
                 // VOD (Filmes/Séries) continua a usar o create_link no addon
                 let auth = await engine.authenticate(config, config.proxy);
