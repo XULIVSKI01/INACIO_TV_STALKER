@@ -528,11 +528,11 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
+// ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
 app.get("/live/:ticket", async (req, res) => {
     const { ticket } = req.params;
     if (!global.directTickets) return res.status(404).send('no tickets');
     
-    // ✅ A CORREÇÃO: Vai buscar o link real do canal ao bilhete guardado
     const t = global.directTickets.get(ticket);
     if (!t || t.exp < Date.now()) {
         if (global.directTickets) global.directTickets.delete(ticket);
@@ -545,68 +545,66 @@ app.get("/live/:ticket", async (req, res) => {
     const now = Date.now();
 
     const getFreshUrl = async (forceRefresh = false) => {
-    let cleanCmd = String(t.cmd || '').trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    
-    try {
-        if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
-            console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
-            return cleanCmd;
-        }
-
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (!auth) return null;
-
-        let targetId = null;
-        const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-        if (match) targetId = match[1];
-
-        // ✅ 1. Tentar renovar via catálogo (SEM sn e SEM token na URL)
-        if (forceRefresh && targetId) {
-            console.log(`[LIVE-SHIELD] Tizen insistiu. A renovar link via catálogo...`);
-            try {
-                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-                
-                for (let p = 1; p <= 5; p++) {
-                    // ⚠️ A URL não leva sn nem token! Igual ao addon.cjs.
-                    const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`, opts);
-                    const items = r.data?.js?.data || [];
-                    const found = items.find(i => {
-                        if (String(i.id) === targetId) return true;
-                        if (i.cmd && i.cmd.includes(targetId)) return true;
-                        return false;
-                    });
-
-                    if (found && found.cmd) {
-                        console.log(`[LIVE-SHIELD] Link renovado com sucesso via catálogo!`);
-                        return found.cmd; 
-                    }
-                }
-            } catch (e) {
-                console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
+        let cleanCmd = String(t.cmd || '').trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        
+        try {
+            if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
+                console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
+                return cleanCmd;
             }
-        }
 
-        // ✅ 2. Tentar create_link (SEM sn e SEM token na URL)
-        if (targetId) {
-            console.log(`[LIVE-SHIELD] A tentar create_link com o ID limpo: ${targetId}`);
-            // ⚠️ A URL não leva sn nem token!
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(targetId)}&JsHttpRequest=1-0`;
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (!auth) return null;
+
+            let targetId = null;
+            const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+            if (match) targetId = match[1];
+
+            // ✅ 1. Tentar renovar via catálogo (SEM sn e SEM token na URL, MAS com force_ch_link_check=1)
+            if (forceRefresh && targetId) {
+                console.log(`[LIVE-SHIELD] Tizen insistiu. A renovar link via catálogo...`);
+                try {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
+                    
+                    for (let p = 1; p <= 5; p++) {
+                        const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
+                        const items = r.data?.js?.data || [];
+                        const found = items.find(i => {
+                            if (String(i.id) === targetId) return true;
+                            if (i.cmd && i.cmd.includes(targetId)) return true;
+                            return false;
+                        });
+
+                        if (found && found.cmd) {
+                            console.log(`[LIVE-SHIELD] Link renovado com sucesso via catálogo!`);
+                            return found.cmd; 
+                        }
+                    }
+                } catch (e) {
+                    console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
+                }
+            }
+
+            // ✅ 2. Tentar create_link com o ID limpo
+            if (targetId) {
+                console.log(`[LIVE-SHIELD] A tentar create_link com o ID limpo: ${targetId}`);
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(targetId)}&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
+                const url = extractUrlFix(linkRes.data?.js);
+                if (url) return url;
+            }
+
+            // ✅ 3. Fallback para canais normais
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
             const url = extractUrlFix(linkRes.data?.js);
             if (url) return url;
+
+        } catch (e) {
+            console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
         }
 
-        // ✅ 3. Fallback para canais normais
-        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&JsHttpRequest=1-0`;
-        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
-        const url = extractUrlFix(linkRes.data?.js);
-        if (url) return url;
-
-    } catch (e) {
-        console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
-    }
-
-    return cleanCmd || null;
+        return cleanCmd || null;
     };
 
     if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
@@ -641,6 +639,23 @@ app.get("/live/:ticket", async (req, res) => {
     if (url) {
         global.liveShield[key + '_real'] = url;
         console.log(`[LIVE-SHIELD] 1º pedido -> Redirect: ${url.substring(0, 60)}...`);
+
+        // ✅ PRE-FETCH AOS 90 SEGUNDOS (evita o congelamento)
+        if (!global.liveShield[key + '_prefetch']) {
+            global.liveShield[key + '_prefetch'] = true;
+            console.log(`[LIVE-SHIELD] A agendar renovação em background (90s)...`);
+            
+            setTimeout(async () => {
+                console.log(`[LIVE-SHIELD] A pré-carregar novo link (background)...`);
+                const newUrl = await getFreshUrl(true);
+                if (newUrl) {
+                    global.liveShield[key + '_real'] = newUrl;
+                    global.liveShield[key + '_redirects'] = 0;
+                    console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso!`);
+                }
+            }, 90 * 1000); // 90 segundos
+        }
+        
         return res.redirect(302, url); 
     }
 
@@ -657,6 +672,7 @@ setInterval(() => {
             delete global.liveShield[k];
             delete global.liveShield[k + '_real'];
             delete global.liveShield[k + '_redirects'];
+            delete global.liveShield[k + '_prefetch']; // ✅ Limpa o prefetch
         }
     });
 }, 60000);
