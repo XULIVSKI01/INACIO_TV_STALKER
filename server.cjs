@@ -545,71 +545,68 @@ app.get("/live/:ticket", async (req, res) => {
     const now = Date.now();
 
     const getFreshUrl = async (forceRefresh = false) => {
-        // ✅ O cleanCmd agora é declarado FORA do try/catch (elimina o ReferenceError)
-        let cleanCmd = String(t.cmd || '').trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-        
-        try {
-            // ✅ 1. Se NÃO for refresh e já for uma URL final, devolve logo (Zero Banda)
-            if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
-                console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
-                return cleanCmd;
-            }
+    let cleanCmd = String(t.cmd || '').trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    
+    try {
+        if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
+            console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
+            return cleanCmd;
+        }
 
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (!auth) return null;
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (!auth) return null;
 
-            // ✅ 2. Tenta extrair o ID do link (ex: c002a243-...)
-            let targetId = null;
-            const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-            if (match) targetId = match[1];
+        let targetId = null;
+        const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+        if (match) targetId = match[1];
 
-            // ✅ 3. Se for refresh, tenta o catálogo para obter um link novo (Zero Banda de vídeo)
-            if (forceRefresh && targetId) {
-                console.log(`[LIVE-SHIELD] Tizen insistiu. A renovar link via catálogo...`);
-                try {
-                    const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-                    
-                    for (let p = 1; p <= 5; p++) {
-                        const r = await axios.get(`${apiBase}&type=itv&action=get_ordered_list&p=${p}`, opts);
-                        const items = r.data?.js?.data || [];
-                        const found = items.find(i => {
-                            if (String(i.id) === targetId) return true;
-                            if (i.cmd && i.cmd.includes(targetId)) return true;
-                            return false;
-                        });
+        // ✅ 1. Tentar renovar via catálogo (SEM sn e SEM token na URL)
+        if (forceRefresh && targetId) {
+            console.log(`[LIVE-SHIELD] Tizen insistiu. A renovar link via catálogo...`);
+            try {
+                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
+                
+                for (let p = 1; p <= 5; p++) {
+                    // ⚠️ A URL não leva sn nem token! Igual ao addon.cjs.
+                    const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`, opts);
+                    const items = r.data?.js?.data || [];
+                    const found = items.find(i => {
+                        if (String(i.id) === targetId) return true;
+                        if (i.cmd && i.cmd.includes(targetId)) return true;
+                        return false;
+                    });
 
-                        if (found && found.cmd) {
-                            console.log(`[LIVE-SHIELD] Link renovado com sucesso via catálogo!`);
-                            return found.cmd; 
-                        }
+                    if (found && found.cmd) {
+                        console.log(`[LIVE-SHIELD] Link renovado com sucesso via catálogo!`);
+                        return found.cmd; 
                     }
-                } catch (e) {
-                    console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
                 }
+            } catch (e) {
+                console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
             }
+        }
 
-            // ✅ 4. Se falhar o catálogo, tenta o create_link com o ID limpo (evita o Erro 400)
-            if (targetId) {
-                console.log(`[LIVE-SHIELD] A tentar create_link com o ID limpo: ${targetId}`);
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(targetId)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
-                const url = extractUrlFix(linkRes.data?.js);
-                if (url) return url;
-            }
-
-            // ✅ 5. Se não tiver ID (canais normais), usa o cmd original
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+        // ✅ 2. Tentar create_link (SEM sn e SEM token na URL)
+        if (targetId) {
+            console.log(`[LIVE-SHIELD] A tentar create_link com o ID limpo: ${targetId}`);
+            // ⚠️ A URL não leva sn nem token!
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(targetId)}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
             const url = extractUrlFix(linkRes.data?.js);
             if (url) return url;
-
-        } catch (e) {
-            console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
         }
 
-        // Se tudo falhar, devolve o link original (agora o cleanCmd já está definido)
-        return cleanCmd || null;
+        // ✅ 3. Fallback para canais normais
+        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&JsHttpRequest=1-0`;
+        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
+        const url = extractUrlFix(linkRes.data?.js);
+        if (url) return url;
+
+    } catch (e) {
+        console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
+    }
+
+    return cleanCmd || null;
     };
 
     if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
