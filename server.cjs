@@ -501,7 +501,6 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
-// ===== LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
 app.get("/live/:channelId", async (req, res) => {
     const { channelId } = req.params;
     const configB64 = req.query.config;
@@ -519,41 +518,69 @@ app.get("/live/:channelId", async (req, res) => {
     const getFreshUrl = async (forceRefresh = false) => {
         try {
             const stalkerCmd = decodeURIComponent(channelId);
+            const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+
+            // ✅ 1. Se NÃO for refresh e já for uma URL final, devolve logo (Zero Banda)
+            if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
+                console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
+                return cleanCmd;
+            }
+
             const auth = await engine.authenticate(configData, configData.proxy);
             if (!auth) return null;
 
-            if (forceRefresh) {
-                console.log(`[LIVE-SHIELD] A renovar via catálogo (get_ordered_list)...`);
+            // ✅ 2. Tenta extrair o ID do link (ex: c002a243-00b5-4df3-9f43...)
+            let targetId = null;
+            const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+            if (match) targetId = match[1];
+
+            // ✅ 3. Se for refresh, tenta o catálogo para obter um link novo (Zero Banda de vídeo)
+            if (forceRefresh && targetId) {
+                console.log(`[LIVE-SHIELD] Tizen insistiu. A renovar link via catálogo...`);
                 try {
                     const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
                     
-                    const r = await axios.get(`${apiBase}&type=itv&action=get_ordered_list&p=1`, opts);
-                    const items = r.data?.js?.data || [];
-                    
-                    const found = items.find(i => {
-                        const cmd = i.cmd || i.id;
-                        return cmd == stalkerCmd || cmd == channelId || (i.id && String(i.id) === String(channelId));
-                    });
+                    for (let p = 1; p <= 5; p++) {
+                        const r = await axios.get(`${apiBase}&type=itv&action=get_ordered_list&p=${p}`, opts);
+                        const items = r.data?.js?.data || [];
+                        const found = items.find(i => {
+                            if (String(i.id) === targetId) return true;
+                            if (i.cmd && i.cmd.includes(targetId)) return true;
+                            return false;
+                        });
 
-                    if (found && found.cmd) {
-                        console.log(`[LIVE-SHIELD] Link renovado com sucesso do catálogo!`);
-                        return found.cmd; 
+                        if (found && found.cmd) {
+                            console.log(`[LIVE-SHIELD] Link renovado com sucesso via catálogo!`);
+                            return found.cmd; 
+                        }
                     }
                 } catch (e) {
                     console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
                 }
             }
 
-            // Se não for refresh ou o refresh falhar, tenta o create_link (com timeout curto)
+            // ✅ 4. Se falhar o catálogo, tenta o create_link com o ID limpo (evita o Erro 400)
+            if (targetId) {
+                console.log(`[LIVE-SHIELD] A tentar create_link com o ID limpo: ${targetId}`);
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(targetId)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
+                const url = extractUrlFix(linkRes.data?.js);
+                if (url) return url;
+            }
+
+            // ✅ 5. Se não tiver ID (canais normais), usa o cmd original
             const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
             const url = extractUrlFix(linkRes.data?.js);
-            return url && url.trim() ? url.trim() : null;
+            if (url) return url;
+
         } catch (e) {
-            console.error(`[LIVE-SHIELD] Erro em getFreshUrl (timeout ou portal offline): ${e.message}`);
-            return null;
+            console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
         }
+
+        // Se tudo falhar, devolve o link original (pode ser que ainda funcione)
+        return cleanCmd || null;
     };
 
     if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
@@ -576,7 +603,6 @@ app.get("/live/:channelId", async (req, res) => {
             return res.redirect(302, freshUrl);
         } else {
             console.log(`[LIVE-SHIELD] Não foi possível renovar o link (portal recusou).`);
-            // Em vez de crashar, devolve um 502 limpo
             return res.status(502).send('Portal recusou renovar link');
         }
     }
@@ -592,7 +618,6 @@ app.get("/live/:channelId", async (req, res) => {
         return res.redirect(302, url); 
     }
 
-    // Se falhou no 1º pedido (timeout no portal)
     console.log(`[LIVE-SHIELD] Falha no 1º pedido. O portal pode estar offline.`);
     return res.status(502).send('Sem link disponível');
 });
