@@ -501,6 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
+// ===== LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
 app.get("/live/:channelId", async (req, res) => {
     const { channelId } = req.params;
     const configB64 = req.query.config;
@@ -516,37 +517,43 @@ app.get("/live/:channelId", async (req, res) => {
     const now = Date.now();
 
     const getFreshUrl = async (forceRefresh = false) => {
-        const stalkerCmd = decodeURIComponent(channelId);
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (!auth) return null;
+        try {
+            const stalkerCmd = decodeURIComponent(channelId);
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (!auth) return null;
 
-        if (forceRefresh) {
-            console.log(`[LIVE-SHIELD] Tizen insistiu -> A renovar via catálogo (get_ordered_list)...`);
-            try {
-                const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-                
-                const r = await axios.get(`${apiBase}&type=itv&action=get_ordered_list&p=1`, opts);
-                const items = r.data?.js?.data || [];
-                
-                const found = items.find(i => {
-                    const cmd = i.cmd || i.id;
-                    return cmd == stalkerCmd || cmd == channelId || (i.id && String(i.id) === String(channelId));
-                });
+            if (forceRefresh) {
+                console.log(`[LIVE-SHIELD] A renovar via catálogo (get_ordered_list)...`);
+                try {
+                    const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
+                    
+                    const r = await axios.get(`${apiBase}&type=itv&action=get_ordered_list&p=1`, opts);
+                    const items = r.data?.js?.data || [];
+                    
+                    const found = items.find(i => {
+                        const cmd = i.cmd || i.id;
+                        return cmd == stalkerCmd || cmd == channelId || (i.id && String(i.id) === String(channelId));
+                    });
 
-                if (found && found.cmd) {
-                    console.log(`[LIVE-SHIELD] Link renovado com sucesso do catálogo!`);
-                    return found.cmd; 
+                    if (found && found.cmd) {
+                        console.log(`[LIVE-SHIELD] Link renovado com sucesso do catálogo!`);
+                        return found.cmd; 
+                    }
+                } catch (e) {
+                    console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
                 }
-            } catch (e) {
-                console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
             }
-        }
 
-        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
-        const url = extractUrlFix(linkRes.data?.js);
-        return url && url.trim() ? url.trim() : null;
+            // Se não for refresh ou o refresh falhar, tenta o create_link (com timeout curto)
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
+            const url = extractUrlFix(linkRes.data?.js);
+            return url && url.trim() ? url.trim() : null;
+        } catch (e) {
+            console.error(`[LIVE-SHIELD] Erro em getFreshUrl (timeout ou portal offline): ${e.message}`);
+            return null;
+        }
     };
 
     if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
@@ -568,28 +575,27 @@ app.get("/live/:channelId", async (req, res) => {
             console.log(`[LIVE-SHIELD] Redirecionar #2 (link renovado) → ${freshUrl.substring(0, 50)}...`);
             return res.redirect(302, freshUrl);
         } else {
-            console.log(`[LIVE-SHIELD] Não foi possível renovar o link. Canal vai parar.`);
-            return res.status(502).send('Sem link disponível');
+            console.log(`[LIVE-SHIELD] Não foi possível renovar o link (portal recusou).`);
+            // Em vez de crashar, devolve um 502 limpo
+            return res.status(502).send('Portal recusou renovar link');
         }
     }
 
+    // 1º pedido
     global.liveShield[key] = now;
     global.liveShield[key + '_redirects'] = 0;
     
-    try {
-        const url = await getFreshUrl(false);
-        if (url) {
-            global.liveShield[key + '_real'] = url;
-            console.log(`[LIVE-SHIELD] 1º pedido -> Redirect: ${url.substring(0, 60)}...`);
-            return res.redirect(302, url);
-        }
-    } catch (e) {
-        console.error(`[LIVE-SHIELD] Erro no 1º pedido: ${e.message}`);
+    const url = await getFreshUrl(false);
+    if (url) {
+        global.liveShield[key + '_real'] = url;
+        console.log(`[LIVE-SHIELD] 1º pedido -> Redirect: ${url.substring(0, 60)}...`);
+        return res.redirect(302, url); 
     }
 
+    // Se falhou no 1º pedido (timeout no portal)
+    console.log(`[LIVE-SHIELD] Falha no 1º pedido. O portal pode estar offline.`);
     return res.status(502).send('Sem link disponível');
 });
-
 // Limpeza do liveShield a cada minuto
 setInterval(() => {
     if (!global.liveShield) return;
