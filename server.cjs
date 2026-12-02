@@ -556,7 +556,7 @@ app.get("/live/:ticket", async (req, res) => {
         const auth = await engine.authenticate(configData, configData.proxy);
         if (!auth) return null;
 
-        // ✅ PRIORIDADE 1: create_link com o cmd ORIGINAL (é o que a app Android usa com sucesso)
+        // ✅ PRIORIDADE 1: create_link com o cmd original
         try {
             console.log(`[LIVE-SHIELD] A tentar create_link com o cmd original...`);
             const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&JsHttpRequest=1-0`;
@@ -580,9 +580,12 @@ app.get("/live/:ticket", async (req, res) => {
                     const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
                     const items = r.data?.js?.data || [];
                     const found = items.find(i => String(i.id) === targetId || (i.cmd && i.cmd.includes(targetId)));
+                    
                     if (found && found.cmd) {
-                        console.log(`[LIVE-SHIELD] Catálogo OK!`);
-                        return found.cmd;
+                        // ✅ A CORREÇÃO ESTÁ AQUI: Limpar o 'ffmpeg' antes de devolver para a TV
+                        let cleanCatalogUrl = String(found.cmd).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                        console.log(`[LIVE-SHIELD] Catálogo OK! (Link limpo): ${cleanCatalogUrl.substring(0, 50)}...`);
+                        return cleanCatalogUrl;
                     }
                 }
             } catch (e) {
