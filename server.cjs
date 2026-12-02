@@ -60,19 +60,46 @@ async function sendKeepAlive(list) {
         const auth = await engine.authenticate(list, list.proxy);
         if (!auth || !auth.api || !auth.token) return false;
 
-        const url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+        // ✅ Verifica se há canais a ser vistos neste momento
+        let activeChannelId = null;
+        if (global.liveShield) {
+            for (const [key, val] of Object.entries(global.liveShield)) {
+                if (key.endsWith('_real') && val && global.liveShield[key.replace('_real', '')] > Date.now() - 120000) {
+                    const ticketKey = key.replace('_real', '');
+                    const ticket = global.directTickets?.get(ticketKey.replace('live_', ''));
+                    if (ticket && ticket.cmd) {
+                        // Extrai o ID do canal do cmd (ex: c002a243-...)
+                        const match = String(ticket.cmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
+                        if (match) {
+                            activeChannelId = match[1];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ✅ Envia o get_events correto (com cur_play_type=1 se estiver a ver um canal)
+        let url;
+        if (activeChannelId) {
+            url = `${auth.api}type=watchdog&action=get_events&init=0&cur_play_type=1&event_active_id=${activeChannelId}&buffering_err=0&need_quality=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+            console.log(`[KEEPALIVE] A renovar token para o canal ${activeChannelId.substring(0, 8)}...`);
+        } else {
+            url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+        }
+
         const res = await axios.get(url, engine.getAxiosOpts(list, {
             headers: auth.authData.headers,
             timeout: 4000
         }));
 
-        // Se o portal devolveu novo token, atualiza a cache
         const newToken = res.data?.js?.token;
         if (newToken && newToken !== auth.token) {
             auth.token = newToken;
             auth.authData.headers['Authorization'] = `Bearer ${newToken}`;
             auth.authData.headers.Cookie = auth.authData.headers.Cookie.replace(/token=[^;]+/, `token=${newToken}`);
             auth.authData.headers.Cookie = auth.authData.headers.Cookie.replace(/access_token=[^;]+/, `access_token=${newToken}`);
+            console.log(`[KEEPALIVE] Token renovado com sucesso para ${list.name || list.url}`);
         }
 
         return true;
@@ -95,7 +122,7 @@ setInterval(async () => {
             }
         } catch(e) { /* ignorar */ }
     }
-}, 2 * 60 * 1000);   // 2 minutos
+}, 30 * 1000);   // ✅ Mudou de 2 minutos para 30 segundos
 
 const PORT = process.env.PORT || 7860;
 const app = express();
