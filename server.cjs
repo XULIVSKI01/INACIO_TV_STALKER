@@ -500,13 +500,12 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// Este é o META ONDE PARECE FUNCIONA TUDO MAS SO FICOU A DUVIDA
-//NO SERVIDOR 200.WF. Vou testar uns dias e ver se realmente funciona.
-// ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
+// ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
 app.get("/live/:channelId", async (req, res) => {
     const { channelId } = req.params;
     const configB64 = req.query.config;
     if (!configB64) return res.status(400).send('config missing');
+    
     const lists = addon.parseConfig(configB64);
     const lIdx = parseInt(req.query.lIdx || 0);
     const configData = lists[lIdx];
@@ -516,11 +515,34 @@ app.get("/live/:channelId", async (req, res) => {
     if (!global.liveShield) global.liveShield = {};
     const now = Date.now();
 
-    const resolveRealUrl = async () => {
+    const getFreshUrl = async (forceRefresh = false) => {
         const stalkerCmd = decodeURIComponent(channelId);
-        const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
         const auth = await engine.authenticate(configData, configData.proxy);
         if (!auth) return null;
+
+        if (forceRefresh) {
+            console.log(`[LIVE-SHIELD] Tizen insistiu -> A renovar via catálogo (get_ordered_list)...`);
+            try {
+                const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
+                
+                const r = await axios.get(`${apiBase}&type=itv&action=get_ordered_list&p=1`, opts);
+                const items = r.data?.js?.data || [];
+                
+                const found = items.find(i => {
+                    const cmd = i.cmd || i.id;
+                    return cmd == stalkerCmd || cmd == channelId || (i.id && String(i.id) === String(channelId));
+                });
+
+                if (found && found.cmd) {
+                    console.log(`[LIVE-SHIELD] Link renovado com sucesso do catálogo!`);
+                    return found.cmd; 
+                }
+            } catch (e) {
+                console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
+            }
+        }
+
         const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
         const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
         const url = extractUrlFix(linkRes.data?.js);
@@ -533,51 +555,53 @@ app.get("/live/:channelId", async (req, res) => {
 
         if (redirectCount < 1 && realUrl) {
             global.liveShield[key + '_redirects'] = 1;
+            console.log(`[LIVE-SHIELD] Redirecionar #1 → portal (Zero Banda)`);
             return res.redirect(302, realUrl);
         }
 
-        // ✅ 2º PEDIDO: Tenta renovar o link proativamente
-        console.log(`[LIVE-SHIELD] Tizen insistiu -> A tentar refresh do link (Zero Banda)`);
-        try {
-            const freshUrl = await resolveRealUrl();
-            if (freshUrl) {
-                global.liveShield[key + '_real'] = freshUrl;
-                global.liveShield[key + '_redirects'] = 0; 
-                return res.redirect(302, freshUrl);
-            }
-        } catch(e) {
-            console.log(`[LIVE-SHIELD] Refresh falhou.`);
-        }
-
-        // ✅ RELAY DE EMERGÊNCIA (último recurso)
-        console.log(`[LIVE-SHIELD] RELAY DE EMERGÊNCIA (gasta banda)`);
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            const streamRes = await axios.get(realUrl, {
-                headers: { ...auth.authData.headers, 'Referer': configData.url + '/c/' },
-                responseType: 'stream',
-                timeout: 15000
-            });
-            res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Connection': 'keep-alive' });
-            streamRes.data.pipe(res);
-            return;
-        } catch(e) {
-            return res.status(502).end();
+        console.log(`[LIVE-SHIELD] Tizen insistiu -> A renovar via catálogo (Zero Banda de vídeo)`);
+        const freshUrl = await getFreshUrl(true);
+        
+        if (freshUrl) {
+            global.liveShield[key + '_real'] = freshUrl;
+            global.liveShield[key + '_redirects'] = 0; 
+            console.log(`[LIVE-SHIELD] Redirecionar #2 (link renovado) → ${freshUrl.substring(0, 50)}...`);
+            return res.redirect(302, freshUrl);
+        } else {
+            console.log(`[LIVE-SHIELD] Não foi possível renovar o link. Canal vai parar.`);
+            return res.status(502).send('Sem link disponível');
         }
     }
 
-    // 1º pedido
     global.liveShield[key] = now;
     global.liveShield[key + '_redirects'] = 0;
-    const url = await resolveRealUrl();
-    if (url) {
-        global.liveShield[key + '_real'] = url;
+    
+    try {
+        const url = await getFreshUrl(false);
+        if (url) {
+            global.liveShield[key + '_real'] = url;
+            console.log(`[LIVE-SHIELD] 1º pedido -> Redirect: ${url.substring(0, 60)}...`);
+            return res.redirect(302, url);
+        }
+    } catch (e) {
+        console.error(`[LIVE-SHIELD] Erro no 1º pedido: ${e.message}`);
     }
 
-    const fakeTs = Buffer.alloc(188, 0); fakeTs[0] = 0x47;
-    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length });
-    res.end(fakeTs);
+    return res.status(502).send('Sem link disponível');
 });
+
+// Limpeza do liveShield a cada minuto
+setInterval(() => {
+    if (!global.liveShield) return;
+    const now = Date.now();
+    Object.keys(global.liveShield).forEach(k => {
+        if (typeof global.liveShield[k] === 'number' && now - global.liveShield[k] > 120000) {
+            delete global.liveShield[k];
+            delete global.liveShield[k + '_real'];
+            delete global.liveShield[k + '_redirects'];
+        }
+    });
+}, 60000);
             
 
 /*
