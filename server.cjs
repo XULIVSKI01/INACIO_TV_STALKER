@@ -528,7 +528,6 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
-// ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
 app.get("/live/:ticket", async (req, res) => {
     const { ticket } = req.params;
     if (!global.directTickets) return res.status(404).send('no tickets');
@@ -544,62 +543,73 @@ app.get("/live/:ticket", async (req, res) => {
     if (!global.liveShield) global.liveShield = {};
     const now = Date.now();
 
+    // ✅ FUNÇÃO DE LIMPEZA: Remove 'ffmpeg', 'ffrt', etc., e garante que começa por http
+    const sanitizeUrl = (url) => {
+        if (!url || typeof url !== 'string') return null;
+        let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        if (!clean.startsWith('http')) return null;
+        return clean;
+    };
+
     const getFreshUrl = async (forceRefresh = false) => {
-    let cleanCmd = String(t.cmd || '').trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    
-    try {
-        if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
-            console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
-            return cleanCmd;
-        }
-
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (!auth) return null;
-
-        // ✅ PRIORIDADE 1: create_link com o cmd original
+        let cleanCmd = sanitizeUrl(t.cmd);
+        if (!cleanCmd) cleanCmd = String(t.cmd || '').trim(); // Fallback se não for URL
+        
         try {
-            console.log(`[LIVE-SHIELD] A tentar create_link com o cmd original...`);
+            // 1. Se for o 1º pedido e já for URL final, devolve logo (Zero Banda)
+            if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
+                console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
+                return cleanCmd;
+            }
+
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (!auth) return null;
+
+            // 2. Se for renovação, tenta o catálogo primeiro (é o que devolve o link válido)
+            const match = String(t.cmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
+            if (forceRefresh && match) {
+                const targetId = match[1];
+                console.log(`[LIVE-SHIELD] Tizen insistiu. A renovar link via catálogo...`);
+                try {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
+                    for (let p = 1; p <= 5; p++) {
+                        const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
+                        const items = r.data?.js?.data || [];
+                        const found = items.find(i => String(i.id) === targetId || (i.cmd && i.cmd.includes(targetId)));
+                        
+                        if (found && found.cmd) {
+                            const catalogUrl = sanitizeUrl(found.cmd); // ✅ LIMPA O PREFIXO AQUI
+                            if (catalogUrl) {
+                                console.log(`[LIVE-SHIELD] Catálogo OK! Link limpo: ${catalogUrl.substring(0, 50)}...`);
+                                return catalogUrl;
+                            }
+                        }
+                    }
+                } catch (e) {
+                    console.log(`[LIVE-SHIELD] Falha no refresh do catálogo: ${e.message}`);
+                }
+            }
+
+            // 3. Se o catálogo falhar, tenta o create_link normal
+            console.log(`[LIVE-SHIELD] A tentar create_link normal...`);
             const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
             const url = extractUrlFix(linkRes.data?.js);
-            if (url && url !== cleanCmd) {
-                console.log(`[LIVE-SHIELD] create_link OK: ${url.substring(0, 60)}...`);
-                return url;
+            
+            const freshUrl = sanitizeUrl(url); // ✅ LIMPA O PREFIXO AQUI
+            if (freshUrl) {
+                console.log(`[LIVE-SHIELD] create_link OK: ${freshUrl.substring(0, 50)}...`);
+                return freshUrl;
             }
+
         } catch (e) {
-            console.log(`[LIVE-SHIELD] create_link falhou: ${e.message}`);
+            console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
         }
 
-        // ✅ PRIORIDADE 2: catálogo como fallback (se o create_link falhar)
-        const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-        if (match) {
-            const targetId = match[1];
-            try {
-                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-                for (let p = 1; p <= 10; p++) {
-                    const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
-                    const items = r.data?.js?.data || [];
-                    const found = items.find(i => String(i.id) === targetId || (i.cmd && i.cmd.includes(targetId)));
-                    
-                    if (found && found.cmd) {
-                        // ✅ A CORREÇÃO ESTÁ AQUI: Limpar o 'ffmpeg' antes de devolver para a TV
-                        let cleanCatalogUrl = String(found.cmd).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                        console.log(`[LIVE-SHIELD] Catálogo OK! (Link limpo): ${cleanCatalogUrl.substring(0, 50)}...`);
-                        return cleanCatalogUrl;
-                    }
-                }
-            } catch (e) {
-                console.log(`[LIVE-SHIELD] Catálogo falhou: ${e.message}`);
-            }
-        }
+        // Se tudo falhar, devolve o que tiver (já limpo)
+        return cleanCmd;
+    };
 
-    } catch (e) {
-        console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
-    }
-
-    return cleanCmd || null;
-};
-    
     if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
         const redirectCount = global.liveShield[key + '_redirects'] || 0;
         const realUrl = global.liveShield[key + '_real'];
@@ -633,23 +643,20 @@ app.get("/live/:ticket", async (req, res) => {
         global.liveShield[key + '_real'] = url;
         console.log(`[LIVE-SHIELD] 1º pedido -> Redirect: ${url.substring(0, 60)}...`);
 
-        // ✅ PRE-FETCH AOS 90 SEGUNDOS (evita o congelamento)
+        // ✅ PRE-FETCH AOS 90 SEGUNDOS
         if (!global.liveShield[key + '_prefetch']) {
             global.liveShield[key + '_prefetch'] = true;
             console.log(`[LIVE-SHIELD] A agendar renovação em background (90s)...`);
             
             setTimeout(async () => {
-    console.log(`[LIVE-SHIELD] A pré-carregar novo link (background)...`);
-    const currentUrl = global.liveShield[key + '_real'];
-    const newUrl = await getFreshUrl(true);
-    if (newUrl && newUrl !== currentUrl) {
-        global.liveShield[key + '_real'] = newUrl;
-        global.liveShield[key + '_redirects'] = 0;
-        console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso! Novo: ${newUrl.substring(0, 50)}...`);
-    } else {
-        console.log(`[LIVE-SHIELD] Pre-fetch não obteve link novo. Vai tentar no pedido real.`);
-    }
-}, 90 * 1000); // 90 segundos
+                console.log(`[LIVE-SHIELD] A pré-carregar novo link (background)...`);
+                const newUrl = await getFreshUrl(true);
+                if (newUrl) {
+                    global.liveShield[key + '_real'] = newUrl;
+                    global.liveShield[key + '_redirects'] = 0;
+                    console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso! (Limpo: ${newUrl.substring(0, 50)})`);
+                }
+            }, 90 * 1000);
         }
         
         return res.redirect(302, url); 
@@ -668,7 +675,7 @@ setInterval(() => {
             delete global.liveShield[k];
             delete global.liveShield[k + '_real'];
             delete global.liveShield[k + '_redirects'];
-            delete global.liveShield[k + '_prefetch']; // ✅ Limpa o prefetch
+            delete global.liveShield[k + '_prefetch'];
         }
     });
 }, 60000);
