@@ -501,25 +501,27 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
-app.get("/live/:channelId", async (req, res) => {
-    const { channelId } = req.params;
-    const configB64 = req.query.config;
-    if (!configB64) return res.status(400).send('config missing');
+app.get("/live/:ticket", async (req, res) => {
+    const { ticket } = req.params;
+    if (!global.directTickets) return res.status(404).send('no tickets');
     
-    const lists = addon.parseConfig(configB64);
-    const lIdx = parseInt(req.query.lIdx || 0);
-    const configData = lists[lIdx];
-    if (!configData) return res.status(400).end();
+    // ✅ A CORREÇÃO: Vai buscar o link real do canal ao bilhete guardado
+    const t = global.directTickets.get(ticket);
+    if (!t || t.exp < Date.now()) {
+        if (global.directTickets) global.directTickets.delete(ticket);
+        return res.status(404).send('ticket expired');
+    }
 
-    const key = `live_${channelId}`;
+    const configData = t.config;
+    const key = `live_${ticket}`;
     if (!global.liveShield) global.liveShield = {};
     const now = Date.now();
 
     const getFreshUrl = async (forceRefresh = false) => {
+        // ✅ O cleanCmd agora é declarado FORA do try/catch (elimina o ReferenceError)
+        let cleanCmd = String(t.cmd || '').trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        
         try {
-            const stalkerCmd = decodeURIComponent(channelId);
-            const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-
             // ✅ 1. Se NÃO for refresh e já for uma URL final, devolve logo (Zero Banda)
             if (!forceRefresh && cleanCmd.startsWith('http') && !cleanCmd.includes('localhost')) {
                 console.log(`[LIVE-SHIELD] 1º pedido: Link final direto detetado. Zero Banda.`);
@@ -529,7 +531,7 @@ app.get("/live/:channelId", async (req, res) => {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (!auth) return null;
 
-            // ✅ 2. Tenta extrair o ID do link (ex: c002a243-00b5-4df3-9f43...)
+            // ✅ 2. Tenta extrair o ID do link (ex: c002a243-...)
             let targetId = null;
             const match = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
             if (match) targetId = match[1];
@@ -570,7 +572,7 @@ app.get("/live/:channelId", async (req, res) => {
             }
 
             // ✅ 5. Se não tiver ID (canais normais), usa o cmd original
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
             const url = extractUrlFix(linkRes.data?.js);
             if (url) return url;
@@ -579,7 +581,7 @@ app.get("/live/:channelId", async (req, res) => {
             console.error(`[LIVE-SHIELD] Erro em getFreshUrl: ${e.message}`);
         }
 
-        // Se tudo falhar, devolve o link original (pode ser que ainda funcione)
+        // Se tudo falhar, devolve o link original (agora o cleanCmd já está definido)
         return cleanCmd || null;
     };
 
@@ -621,6 +623,7 @@ app.get("/live/:channelId", async (req, res) => {
     console.log(`[LIVE-SHIELD] Falha no 1º pedido. O portal pode estar offline.`);
     return res.status(502).send('Sem link disponível');
 });
+
 // Limpeza do liveShield a cada minuto
 setInterval(() => {
     if (!global.liveShield) return;
