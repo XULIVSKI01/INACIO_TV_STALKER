@@ -606,13 +606,10 @@ app.get("/live/:ticket", async (req, res) => {
     if (t.pending) {
         try {
             const shared = await t.pending;
-            if (shared && shared.url) return redirectSame(shared.url);
+            const sharedUrl = shared && shared.url ? shared.url : shared;
+            if (typeof sharedUrl === 'string' && sharedUrl.startsWith('http')) return redirectSame(sharedUrl);
         } catch (e) { /* tenta criar outro */ }
     }
-
-    let resolvePending;
-    const gate = new Promise((resolve) => { resolvePending = resolve; });
-    t.pending = gate;
 
     const sanitizeUrl = (url) => {
         if (!url || typeof url !== 'string') return null;
@@ -621,53 +618,51 @@ app.get("/live/:ticket", async (req, res) => {
         return clean;
     };
 
-    let fresh = null;
-    try {
-        const targetId = String(t.cmd || '').trim();
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (!auth) throw new Error('auth');
+    const rawCmd = String(t.cmd || '').trim();
+    const uuidMatch = rawCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    let playUrl = sanitizeUrl(rawCmd);
 
-        console.log(`[LIVE] A obter link para ${targetId}...`);
-        const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-
-        for (let p = 1; p <= 10; p++) {
-            const r = await axios.get(`\( {auth.api}type=itv&action=get_ordered_list&p= \){p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
-            const raw = r.data?.js?.data || [];
-            const items = Array.isArray(raw) ? raw : Object.values(raw || {});
-            const found = items.find(i => i && (String(i.id) === targetId || (i.cmd && String(i.cmd).includes(targetId))));
-            if (found && found.cmd) {
-                const catalogUrl = sanitizeUrl(found.cmd);
-                if (catalogUrl) {
-                    fresh = { url: catalogUrl, channelId: found.id != null ? String(found.id) : '0' };
-                    console.log(`[LIVE] Link obtido (canal ${fresh.channelId}): ${catalogUrl.substring(0, 60)}...`);
-                    break;
-                }
+    if (!playUrl) {
+        let resolvePending;
+        const gate = new Promise((resolve) => { resolvePending = resolve; });
+        t.pending = gate;
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (!auth || !auth.api || !/^https?:\/\//i.test(String(auth.api))) {
+                throw new Error('api do portal invalida');
             }
+            const linkUrl = `\( {auth.api}type=itv&action=create_link&cmd= \){encodeURIComponent(rawCmd)}&sn=\( {auth.authData.sn}&token= \){auth.token}&long_lived=1&JsHttpRequest=1-0`;
+            console.log(`[LIVE] create_link (sem catálogo) para ${rawCmd.substring(0, 40)}...`);
+            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, {
+                headers: auth.authData.headers,
+                timeout: 10000
+            }));
+            const js = linkRes.data && linkRes.data.js;
+            playUrl = extractUrlFix(js) || sanitizeUrl(typeof js === 'string' ? js : (js && js.cmd));
+        } catch (e) {
+            console.log(`[LIVE] Falha ao obter link: ${e.message}`);
+        } finally {
+            try { resolvePending(playUrl || null); } catch (err) {}
+            if (t.pending === gate) t.pending = null;
         }
-        resolvePending(fresh);
-    } catch (e) {
-        console.log(`[LIVE] Falha ao obter link: ${e.message}`);
-        try { resolvePending(null); } catch (err) {}
-    } finally {
-        if (t.pending === gate) t.pending = null;
     }
 
-    if (!fresh || !fresh.url) {
+    if (!playUrl) {
         console.log(`[LIVE] Sem link disponível.`);
         return res.status(502).send('Sem link disponível');
     }
 
-    t.url = fresh.url;
-    t.channelId = fresh.channelId;
+    const channelId = safeChannelId(t.channelId || (uuidMatch ? uuidMatch[1] : rawCmd));
+    t.url = playUrl;
+    t.channelId = channelId;
     t.urlMintedAt = Date.now();
-    const session = armDirectPlayback(configData, fresh.channelId);
+    const session = armDirectPlayback(configData, channelId);
     t.playbackKey = portalKeyOf(configData);
     session.lastHit = Date.now();
     touchSession();
 
-    console.log(`[LIVE] Redirect → ${fresh.url.substring(0, 60)}...`);
-    return res.redirect(302, fresh.url);
-});
+    console.log(`[LIVE] Redirect → ${playUrl.substring(0, 70)}...`);
+    return res.redirect(302, playUrl);
             
 
 /*
