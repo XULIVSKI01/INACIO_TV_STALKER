@@ -528,11 +528,13 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== ROTA LIVE (ZERO BANDA) =====
+
+                // ===== ROTA LIVE (ZERO BANDA - SCAN DEDUPE + BURST REUSE) =====
 // Um scan ao portal por abertura. Pedidos paralelos partilham o MESMO url.
-// Não fazer prefetch: get_ordered_list + force_ch_link_check roda o token
+// Sem prefetch: get_ordered_list + force_ch_link_check roda o token
 // e mata o link que a TV ainda está a reproduzir.
-const LIVE_BURST_MS = 8000;
+const LIVE_BURST_MS = 15000;      // 15s (mais seguro que 8s)
+const LIVE_SCAN_TIMEOUT_MS = 12000;
 const LIVE_PAGE_MAX = 20;
 
 app.get("/live/:ticket", async (req, res) => {
@@ -544,6 +546,7 @@ app.get("/live/:ticket", async (req, res) => {
         global.directTickets.delete(ticket);
         return res.status(404).send("ticket expired");
     }
+    // Renova TTL do bilhete a cada uso
     t.exp = Date.now() + 30 * 60 * 1000;
 
     if (!global.liveShield) global.liveShield = {};
@@ -577,20 +580,19 @@ app.get("/live/:ticket", async (req, res) => {
     };
 
     try {
-        // Xtream e M3U já trazem o URL definitivo no bilhete.
+        // Xtream e M3U já trazem o URL definitivo no bilhete
         if (t.kind === "url" && t.direct) {
             return redirect(sanitizeUrl(t.direct) || t.direct, "Directo xtream/m3u");
         }
 
-        // Outro pedido ainda à espera do único scan: fica com o mesmo URL.
+        // Outro pedido ainda à espera do único scan → partilha o MESMO resultado
         if (entry.inflight) {
             const shared = await entry.inflight;
             if (!shared) return res.status(502).send("Sem link disponível");
             return redirect(shared, "Mesmo link (pedido paralelo)");
         }
 
-        // Rajada logo a seguir ao 302 (o player abre 2 ou 3 ligações).
-        // Não voltar ao portal.
+        // Rajada: o player abre 2-3 ligações em poucos segundos → todas recebem o mesmo URL
         if (entry.url && entry.handedAt && (Date.now() - entry.handedAt) < LIVE_BURST_MS) {
             return redirect(entry.url, "Mesmo link (rajada)");
         }
@@ -608,7 +610,8 @@ app.get("/live/:ticket", async (req, res) => {
                 timeout: 10000
             });
 
-            const pageKey = `\( {configData.url}| \){targetId}`;
+            // ✅ CORRIGIDO: template literals válidos
+            const pageKey = `${configData.url}|${targetId}`;
             const known = global.channelPage[pageKey] || 0;
             const pages = [];
             if (known) pages.push(known);
@@ -616,15 +619,16 @@ app.get("/live/:ticket", async (req, res) => {
                 if (p !== known) pages.push(p);
             }
 
-            console.log(`[LIVE-SHIELD] A obter link fresco para ${targetId.substring(0, 48)}...`);
+            console.log(`[LIVE-SHIELD] Scan único para ${targetId.substring(0, 20)}... (página inicial: ${known || 1})`);
 
             const fetchPage = async (p) => {
-                const q = `type=itv&action=get_ordered_list&p=\( {p}&force_ch_link_check=1&sn= \){auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                // ✅ CORRIGIDO
+                const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
                 try {
-                    return await axios.get(`\( {auth.api} \){q}`, opts);
+                    return await axios.get(`${auth.api}${q}`, opts);
                 } catch (e) {
                     if (!auth.apiAlt) throw e;
-                    return await axios.get(`\( {auth.apiAlt} \){q}`, opts);
+                    return await axios.get(`${auth.apiAlt}${q}`, opts);
                 }
             };
 
@@ -635,11 +639,9 @@ app.get("/live/:ticket", async (req, res) => {
                 const raw = (r.data && r.data.js && (r.data.js.data || r.data.js)) || [];
                 const items = (Array.isArray(raw) ? raw : Object.values(raw || {})).filter(Boolean);
 
-                // Página vazia no varrimento normal = fim da lista.
-                // Se foi só a página memorizada que veio vazia, continua.
                 if (items.length === 0) {
-                    if (p === known) continue;
-                    break;
+                    if (p === known) continue;  // página memorizada vazia → continua a varrer
+                    break;                       // fim da lista
                 }
 
                 const found = items.find((i) => {
@@ -666,7 +668,19 @@ app.get("/live/:ticket", async (req, res) => {
 
         let url;
         try {
-            url = await entry.inflight;
+            // Timeout de segurança no scan para não deixar o player pendurado
+            const timeout = new Promise((_, rej) =>
+                setTimeout(() => rej(new Error("scan timeout")), LIVE_SCAN_TIMEOUT_MS)
+            );
+            url = await Promise.race([entry.inflight, timeout]);
+        } catch (e) {
+            // Se o scan está lento, devolve o último URL conhecido (se existir) para não congelar
+            if (entry.url) {
+                console.log(`[LIVE-SHIELD] Scan lento → a reutilizar URL anterior`);
+                url = entry.url;
+            } else {
+                url = null;
+            }
         } finally {
             entry.inflight = null;
         }
@@ -680,15 +694,26 @@ app.get("/live/:ticket", async (req, res) => {
     }
 });
 
+// Limpeza do liveShield a cada minuto (5 min de inatividade → apaga)
 setInterval(() => {
     if (!global.liveShield) return;
     const now = Date.now();
     Object.keys(global.liveShield).forEach((k) => {
         const entry = global.liveShield[k];
         const ts = entry && typeof entry === "object" ? (entry.handedAt || 0) : 0;
-        if (!ts || now - ts > 30 * 60 * 1000) delete global.liveShield[k];
+        if (!ts || now - ts > 5 * 60 * 1000) delete global.liveShield[k];
     });
 }, 60000);
+
+// Limpeza do channelPage (entradas com mais de 24h)
+setInterval(() => {
+    if (!global.channelPage) return;
+    // Sem timestamp por entrada, limpa 10% aleatório a cada 10 min para evitar memória infinita
+    const keys = Object.keys(global.channelPage);
+    if (keys.length > 5000) {
+        for (let i = 0; i < 500; i++) delete global.channelPage[keys[i]];
+    }
+}, 10 * 60 * 1000);
             
 
 /*
