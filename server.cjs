@@ -528,9 +528,9 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== ROTA LIVE (ZERO BANDA - SCAN DEDUPE + BURST REUSE) =====
-// IMPORTANTE: get_ordered_list NÃO leva sn/token na URL neste portal.
-// Os headers do auth (Authorization + Cookie) já os transportam.
+
+
+            // ===== ROTA LIVE (ZERO BANDA - SCAN DEDUPE + BURST REUSE) =====
 const LIVE_BURST_MS = 15000;
 const LIVE_SCAN_TIMEOUT_MS = 20000;
 const LIVE_PAGE_MAX = 30;
@@ -615,7 +615,6 @@ app.get("/live/:ticket", async (req, res) => {
             console.log(`[LIVE-SHIELD] Scan único ${targetId.substring(0, 20)}... (inicia pág ${known || 1})`);
 
             const fetchPage = async (p) => {
-                // ⚠️ Sem sn/token — replica o comportamento que funcionava
                 const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`;
                 try {
                     return await axios.get(`${auth.api}${q}`, opts);
@@ -625,26 +624,13 @@ app.get("/live/:ticket", async (req, res) => {
                 }
             };
 
-            let sampleLogged = false;
-
             for (const p of pages) {
                 let r;
                 try { r = await fetchPage(p); }
-                catch (e) {
-                    console.log(`[LIVE-SHIELD] Pág ${p} erro: ${e.message}`);
-                    continue;
-                }
+                catch (e) { continue; }
 
                 const raw = (r.data && r.data.js && (r.data.js.data || r.data.js)) || [];
                 const items = (Array.isArray(raw) ? raw : Object.values(raw || {})).filter(Boolean);
-
-                if (!sampleLogged && items.length > 0) {
-                    sampleLogged = true;
-                    const s = items[0];
-                    console.log(`[LIVE-SHIELD] Amostra pág ${p}: id=${s.id}, cmd=${String(s.cmd || '').substring(0, 100)}`);
-                }
-
-                console.log(`[LIVE-SHIELD] Pág ${p}: ${items.length} itens`);
 
                 if (items.length === 0) {
                     if (p === known) continue;
@@ -663,15 +649,13 @@ app.get("/live/:ticket", async (req, res) => {
                         global.channelPage[pageKey] = p;
                         entry.url = catalogUrl;
                         entry.handedAt = Date.now();
-                        console.log(`[LIVE-SHIELD] ✅ Link fresco (pág ${p}): ${catalogUrl.substring(0, 70)}`);
+                        console.log(`[LIVE-SHIELD] ✅ Link fresco (pág ${p})`);
                         return catalogUrl;
-                    } else {
-                        console.log(`[LIVE-SHIELD] ⚠️ cmd encontrado mas sanitize falhou: ${String(found.cmd).substring(0, 120)}`);
                     }
                 }
             }
 
-            console.log(`[LIVE-SHIELD] ❌ Canal não encontrado em ${pages.length} páginas. targetId=${targetId}`);
+            console.log(`[LIVE-SHIELD] ❌ Canal não encontrado`);
             return null;
         })();
 
@@ -682,12 +666,8 @@ app.get("/live/:ticket", async (req, res) => {
             );
             url = await Promise.race([entry.inflight, timeout]);
         } catch (e) {
-            if (entry.url) {
-                console.log(`[LIVE-SHIELD] Scan lento → URL anterior`);
-                url = entry.url;
-            } else {
-                url = null;
-            }
+            if (entry.url) url = entry.url;
+            else url = null;
         } finally {
             entry.inflight = null;
         }
