@@ -677,10 +677,12 @@ async getStreams(type, id, configBase64, host) {
                 sNum = partsCmd[1];
             }
 
+            // ✅ A CORREÇÃO: Para TV, gera o bilhete e NÃO tenta fazer create_link
             if (type === 'tv' && config?.useDirect !== false) {
+    // ✅ Extrai apenas o UUID do canal (ignora o link completo)
     const match = String(realCmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const uuid = match ? match[1] : '';
-    const ticket = mintDirectTicket({ kind: 'stalker', config, cmd: realCmd, channelId: uuid, type: 'tv', sNum: null });
+    const uuid = match ? match[1] : realCmd;
+    const ticket = mintDirectTicket({ kind: 'stalker', config, cmd: uuid, type: 'tv', sNum: null });
     streams.push({
         name: '🟢 ' + name,
         title: '⚡ Directo TV',
