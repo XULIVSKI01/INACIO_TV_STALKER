@@ -528,167 +528,165 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
+// ===== ROTA LIVE (ZERO BANDA) =====
+// Um scan ao portal por abertura. Pedidos paralelos partilham o MESMO url.
+// Não fazer prefetch: get_ordered_list + force_ch_link_check roda o token
+// e mata o link que a TV ainda está a reproduzir.
+const LIVE_BURST_MS = 8000;
+const LIVE_PAGE_MAX = 20;
 
-            /// ===== ROTA LIVE (ZERO BANDA - RENOVAÇÃO VIA CATÁLOGO) =====
-// ===== ROTA LIVE (REDIRECT + RELAY DE SEGURANÇA) =====
 app.get("/live/:ticket", async (req, res) => {
     const { ticket } = req.params;
-    if (!global.directTickets) return res.status(404).send('no tickets');
-    
+    if (!global.directTickets) return res.status(404).send("no tickets");
+
     const t = global.directTickets.get(ticket);
     if (!t || t.exp < Date.now()) {
-        if (global.directTickets) global.directTickets.delete(ticket);
-        return res.status(404).send('ticket expired');
+        global.directTickets.delete(ticket);
+        return res.status(404).send("ticket expired");
+    }
+    t.exp = Date.now() + 30 * 60 * 1000;
+
+    if (!global.liveShield) global.liveShield = {};
+    if (!global.channelPage) global.channelPage = {};
+
+    const key = "live_" + ticket;
+    let entry = global.liveShield[key];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        entry = { url: null, handedAt: 0, inflight: null };
+        global.liveShield[key] = entry;
     }
 
-    const configData = t.config;
-    const key = `live_${ticket}`;
-    if (!global.liveShield) global.liveShield = {};
-    const now = Date.now();
-
     const sanitizeUrl = (url) => {
-        if (!url || typeof url !== 'string') return null;
+        if (!url || typeof url !== "string") return null;
         let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-        if (!clean.startsWith('http')) return null;
+        clean = clean.replace(/[\s\t\r\n]+/g, "");
+        if (!clean.startsWith("http")) return null;
         return clean;
     };
 
-    const getFreshUrl = async () => {
-        const targetId = String(t.cmd || '').trim();
-        try {
+    const redirect = (url, reason) => {
+        entry.url = url;
+        entry.handedAt = Date.now();
+        console.log(`[LIVE-SHIELD] ${reason} → ${url.substring(0, 70)}`);
+        res.set({
+            "Cache-Control": "no-store, no-cache, must-revalidate, private",
+            "Pragma": "no-cache",
+            "Expires": "0"
+        });
+        return res.redirect(302, url);
+    };
+
+    try {
+        // Xtream e M3U já trazem o URL definitivo no bilhete.
+        if (t.kind === "url" && t.direct) {
+            return redirect(sanitizeUrl(t.direct) || t.direct, "Directo xtream/m3u");
+        }
+
+        // Outro pedido ainda à espera do único scan: fica com o mesmo URL.
+        if (entry.inflight) {
+            const shared = await entry.inflight;
+            if (!shared) return res.status(502).send("Sem link disponível");
+            return redirect(shared, "Mesmo link (pedido paralelo)");
+        }
+
+        // Rajada logo a seguir ao 302 (o player abre 2 ou 3 ligações).
+        // Não voltar ao portal.
+        if (entry.url && entry.handedAt && (Date.now() - entry.handedAt) < LIVE_BURST_MS) {
+            return redirect(entry.url, "Mesmo link (rajada)");
+        }
+
+        const configData = t.config;
+        const targetId = String(t.cmd || "").trim();
+        if (!configData || !targetId) return res.status(502).send("Sem link disponível");
+
+        entry.inflight = (async () => {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (!auth) return null;
 
-            console.log(`[LIVE-SHIELD] A obter link fresco para ${targetId}...`);
-            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-            
-            for (let p = 1; p <= 10; p++) {
-                const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
-                const items = r.data?.js?.data || [];
-                const found = items.find(i => String(i.id) === targetId || (i.cmd && i.cmd.includes(targetId)));
-                
+            const opts = engine.getAxiosOpts(configData, {
+                headers: auth.authData.headers,
+                timeout: 10000
+            });
+
+            const pageKey = `\( {configData.url}| \){targetId}`;
+            const known = global.channelPage[pageKey] || 0;
+            const pages = [];
+            if (known) pages.push(known);
+            for (let p = 1; p <= LIVE_PAGE_MAX; p++) {
+                if (p !== known) pages.push(p);
+            }
+
+            console.log(`[LIVE-SHIELD] A obter link fresco para ${targetId.substring(0, 48)}...`);
+
+            const fetchPage = async (p) => {
+                const q = `type=itv&action=get_ordered_list&p=\( {p}&force_ch_link_check=1&sn= \){auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                try {
+                    return await axios.get(`\( {auth.api} \){q}`, opts);
+                } catch (e) {
+                    if (!auth.apiAlt) throw e;
+                    return await axios.get(`\( {auth.apiAlt} \){q}`, opts);
+                }
+            };
+
+            for (const p of pages) {
+                let r;
+                try { r = await fetchPage(p); } catch (e) { continue; }
+
+                const raw = (r.data && r.data.js && (r.data.js.data || r.data.js)) || [];
+                const items = (Array.isArray(raw) ? raw : Object.values(raw || {})).filter(Boolean);
+
+                // Página vazia no varrimento normal = fim da lista.
+                // Se foi só a página memorizada que veio vazia, continua.
+                if (items.length === 0) {
+                    if (p === known) continue;
+                    break;
+                }
+
+                const found = items.find((i) => {
+                    const id = String(i.id != null ? i.id : "");
+                    const cmd = String(i.cmd || "");
+                    return id === targetId || (targetId && cmd.includes(targetId));
+                });
+
                 if (found && found.cmd) {
                     const catalogUrl = sanitizeUrl(found.cmd);
                     if (catalogUrl) {
-                        console.log(`[LIVE-SHIELD] Link fresco obtido: ${catalogUrl.substring(0, 50)}...`);
+                        global.channelPage[pageKey] = p;
+                        entry.url = catalogUrl;
+                        entry.handedAt = Date.now();
+                        console.log(`[LIVE-SHIELD] Link fresco (pág ${p}): ${catalogUrl.substring(0, 70)}`);
                         return catalogUrl;
                     }
                 }
             }
-        } catch (e) {
-            console.log(`[LIVE-SHIELD] Falha ao obter link do catálogo: ${e.message}`);
-        }
-        return null;
-    };
 
-    // Se a TV pedir novamente dentro do intervalo (link morreu ou 2º pedido do player)
-    if (global.liveShield[key] && now - global.liveShield[key] < 180000) { // 3 min
-        const requestCount = global.liveShield[key + '_count'] || 0;
-        
-        if (requestCount >= 1) {
-            // 2º pedido: O link anterior morreu. Vamos fazer um relay CURTO de 5s enquanto apanhamos o novo link.
-            console.log(`[LIVE-SHIELD] 2º pedido detetado. A ativar relay de segurança (5s) + novo link...`);
-            
-            try {
-                // 1. Pede um novo link ao portal (em paralelo ao relay)
-                const newUrlPromise = getFreshUrl();
-                
-                // 2. Enquanto o novo link não vem, envia 5s de relay para a TV não congelar
-                const auth = await engine.authenticate(configData, configData.proxy);
-                const oldRealUrl = global.liveShield[key + '_real'];
-                
-                if (oldRealUrl) {
-                    const streamHeaders = {
-                        ...(auth ? auth.authData.headers : {}),
-                        'Referer': configData.url.replace(/\/$/, '') + '/c/',
-                        'Accept': '*/*',
-                        'Connection': 'keep-alive'
-                    };
-                    const streamRes = await axios.get(oldRealUrl, { headers: streamHeaders, responseType: 'stream', timeout: 5000 });
-                    
-                    // Configura a resposta
-                    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Connection': 'keep-alive', 'Access-Control-Allow-Origin': '*' });
-                    
-                    // Envia por 5 segundos
-                    const relayTimeout = setTimeout(() => {
-                        if (streamRes.data && !streamRes.data.destroyed) streamRes.data.destroy();
-                    }, 5000);
-                    
-                    streamRes.data.pipe(res);
-                    req.on('close', () => {
-                        clearTimeout(relayTimeout);
-                        if (streamRes.data && !streamRes.data.destroyed) streamRes.data.destroy();
-                    });
-                    
-                    // Assim que o novo link estiver pronto, guarda-o para o próximo pedido
-                    newUrlPromise.then(newUrl => {
-                        if (newUrl) {
-                            global.liveShield[key + '_real'] = newUrl;
-                            global.liveShield[key + '_count'] = 0;
-                            global.liveShield[key] = Date.now();
-                            console.log(`[LIVE-SHIELD] Novo link guardado para a próxima conexão.`);
-                        }
-                    });
-                    return;
-                }
-            } catch (e) {
-                console.log(`[LIVE-SHIELD] Relay de segurança falhou: ${e.message}`);
-            }
+            console.log("[LIVE-SHIELD] Canal não encontrado no catálogo.");
+            return null;
+        })();
+
+        let url;
+        try {
+            url = await entry.inflight;
+        } finally {
+            entry.inflight = null;
         }
 
-        // 1º pedido ou se o relay falhou: Tenta obter um link novo e faz redirect
-        const freshUrl = await getFreshUrl();
-        if (freshUrl) {
-            global.liveShield[key + '_real'] = freshUrl;
-            global.liveShield[key + '_count'] = (requestCount + 1);
-            global.liveShield[key] = Date.now();
-            console.log(`[LIVE-SHIELD] Redirect → ${freshUrl.substring(0, 50)}...`);
-            return res.redirect(302, freshUrl);
-        }
+        if (!url) return res.status(502).send("Sem link disponível");
+        return redirect(url, "Redirect");
+    } catch (e) {
+        entry.inflight = null;
+        console.log(`[LIVE-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) return res.status(502).send("Sem link disponível");
     }
-
-    // 1º pedido absoluto
-    global.liveShield[key] = now;
-    global.liveShield[key + '_count'] = 0;
-    const freshUrl = await getFreshUrl();
-    
-    if (freshUrl) {
-        global.liveShield[key + '_real'] = freshUrl;
-        global.liveShield[key + '_count'] = 1;
-        console.log(`[LIVE-SHIELD] 1º pedido -> Redirect: ${freshUrl.substring(0, 50)}...`);
-
-        // ✅ PRE-FETCH AOS 90 SEGUNDOS
-        if (!global.liveShield[key + '_prefetch']) {
-            global.liveShield[key + '_prefetch'] = true;
-            setTimeout(async () => {
-                console.log(`[LIVE-SHIELD] A pré-carregar novo link (background)...`);
-                const newUrl = await getFreshUrl();
-                if (newUrl) {
-                    global.liveShield[key + '_real'] = newUrl;
-                    global.liveShield[key] = Date.now();
-                    console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso!`);
-                }
-            }, 90 * 1000);
-        }
-        
-        return res.redirect(302, freshUrl);
-    }
-
-    console.log(`[LIVE-SHIELD] Falha ao obter link.`);
-    return res.status(502).send('Sem link disponível');
 });
 
-// Limpeza do liveShield a cada minuto
 setInterval(() => {
     if (!global.liveShield) return;
     const now = Date.now();
-    Object.keys(global.liveShield).forEach(k => {
-        if (typeof global.liveShield[k] === 'number' && now - global.liveShield[k] > 300000) { // 5 min
-            delete global.liveShield[k];
-            delete global.liveShield[k + '_real'];
-            delete global.liveShield[k + '_count'];
-            delete global.liveShield[k + '_prefetch'];
-        }
+    Object.keys(global.liveShield).forEach((k) => {
+        const entry = global.liveShield[k];
+        const ts = entry && typeof entry === "object" ? (entry.handedAt || 0) : 0;
+        if (!ts || now - ts > 30 * 60 * 1000) delete global.liveShield[k];
     });
 }, 60000);
             
