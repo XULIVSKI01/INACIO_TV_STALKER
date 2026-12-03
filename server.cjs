@@ -60,30 +60,26 @@ async function sendKeepAlive(list) {
         const auth = await engine.authenticate(list, list.proxy);
         if (!auth || !auth.api || !auth.token) return false;
 
-        // ✅ Verifica se há canais a ser vistos neste momento
+        // Deteta canal ativo na NOVA estrutura do liveShield
         let activeChannelId = null;
         if (global.liveShield) {
-            for (const [key, val] of Object.entries(global.liveShield)) {
-                if (key.endsWith('_real') && val && global.liveShield[key.replace('_real', '')] > Date.now() - 120000) {
-                    const ticketKey = key.replace('_real', '');
-                    const ticket = global.directTickets?.get(ticketKey.replace('live_', ''));
-                    if (ticket && ticket.cmd) {
-                        // Extrai o ID do canal do cmd (ex: c002a243-...)
-                        const match = String(ticket.cmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
-                        if (match) {
-                            activeChannelId = match[1];
-                            break;
-                        }
-                    }
+            for (const [key, entry] of Object.entries(global.liveShield)) {
+                if (!key.startsWith('live_')) continue;
+                if (!entry || typeof entry !== 'object') continue;
+                if (!entry.handedAt || (Date.now() - entry.handedAt) > 5 * 60 * 1000) continue;
+
+                const ticketId = key.replace('live_', '');
+                const ticket = global.directTickets?.get(ticketId);
+                if (ticket && ticket.cmd) {
+                    const match = String(ticket.cmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
+                    if (match) { activeChannelId = match[1]; break; }
                 }
             }
         }
 
-        // ✅ Envia o get_events correto (com cur_play_type=1 se estiver a ver um canal)
         let url;
         if (activeChannelId) {
             url = `${auth.api}type=watchdog&action=get_events&init=0&cur_play_type=1&event_active_id=${activeChannelId}&buffering_err=0&need_quality=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-            console.log(`[KEEPALIVE] A renovar token para o canal ${activeChannelId.substring(0, 8)}...`);
         } else {
             url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
         }
@@ -99,13 +95,11 @@ async function sendKeepAlive(list) {
             auth.authData.headers['Authorization'] = `Bearer ${newToken}`;
             auth.authData.headers.Cookie = auth.authData.headers.Cookie.replace(/token=[^;]+/, `token=${newToken}`);
             auth.authData.headers.Cookie = auth.authData.headers.Cookie.replace(/access_token=[^;]+/, `access_token=${newToken}`);
-            console.log(`[KEEPALIVE] Token renovado com sucesso para ${list.name || list.url}`);
+            console.log(`[KEEPALIVE] Token renovado para ${list.name || list.url}`);
         }
-
         return true;
-    } catch (e) {
-        return false;
-    }
+    } catch (e) { return false; }
+}
 }
 
 // Loop background — a cada 2 minutos para cada portal conhecido
