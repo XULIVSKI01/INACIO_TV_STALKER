@@ -533,7 +533,9 @@ function updateMasterCheckbox(groupId) {
 
 
 
-// ===== ROTA LIVE (ZERO BANDA + RELAY DE 5s) =====
+
+                
+                // ===== ROTA LIVE (LÓGICA META-SHIELD + KEEPALIVE CORRIGIDO) =====
 app.get("/live/:ticket", async (req, res) => {
     const { ticket } = req.params;
     if (!global.directTickets) return res.status(404).send('no tickets');
@@ -562,7 +564,9 @@ app.get("/live/:ticket", async (req, res) => {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (!auth) return null;
             
+            console.log(`[LIVE-SHIELD] A obter link fresco para ${targetId}...`);
             const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
+            
             for (let p = 1; p <= 5; p++) {
                 const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
                 const items = r.data?.js?.data || [];
@@ -577,89 +581,41 @@ app.get("/live/:ticket", async (req, res) => {
         return null;
     };
 
-    // Se já houve um pedido recente para este canal
     if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
-        const requestCount = global.liveShield[key + '_count'] || 0;
+        const redirectCount = global.liveShield[key + '_redirects'] || 0;
         const realUrl = global.liveShield[key + '_real'];
 
-        // 1º pedido repetido: Ainda temos o link, mas a TV insistiu (pode ser a sonda do Tizen).
-        // Responde com Redirect (Zero Banda).
-        if (requestCount < 1 && realUrl) {
-            global.liveShield[key + '_count'] = 1;
-            console.log(`[LIVE-SHIELD] Redirecionar (sonda) → ${realUrl.substring(0, 50)}...`);
+        // 2º pedido (o Tizen já recebeu o Fake TS e está a pedir de novo): Redirect
+        if (redirectCount >= 1 && realUrl) {
+            global.liveShield[key + '_redirects'] = 2;
+            console.log(`[LIVE-SHIELD] Redirecionar (Play) → ${realUrl.substring(0, 50)}...`);
             return res.redirect(302, realUrl);
         }
 
-        // 2º pedido (aos 2 minutos, link morreu). ATIVAR RELAY DE 5s.
-        console.log(`[LIVE-SHIELD] 2º pedido detetado -> A ativar Relay de 5 segundos.`);
-        
-        // Limpa a URL antiga (já morreu)
-        global.liveShield[key + '_real'] = null;
-        
-        // Pede o novo link em background para o 3º pedido
-        const newUrlPromise = getFreshUrl();
-        
-        try {
-            // Faz o relay do link que ainda temos (mesmo que esteja prestes a morrer, dá para os 5s)
-            const oldUrl = realUrl; 
-            if (oldUrl) {
-                const auth = await engine.authenticate(configData, configData.proxy);
-                const streamRes = await axios.get(oldUrl, {
-                    headers: { ...(auth ? auth.authData.headers : {}), 'Referer': configData.url + '/c/' },
-                    responseType: 'stream',
-                    timeout: 5000
-                });
-                
-                res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Connection': 'keep-alive', 'Access-Control-Allow-Origin': '*' });
-                
-                // O Relay dura 5 segundos
-                const relayTimeout = setTimeout(() => {
-                    console.log(`[LIVE-SHIELD] Relay de 5s terminou. A cortar ligação para forçar o 3º pedido.`);
-                    if (streamRes.data && !streamRes.data.destroyed) streamRes.data.destroy();
-                    res.end(); // Força a TV a fazer um novo pedido
-                }, 5000);
-
-                streamRes.data.pipe(res);
-                
-                req.on('close', () => {
-                    clearTimeout(relayTimeout);
-                    if (streamRes.data && !streamRes.data.destroyed) streamRes.data.destroy();
-                });
-
-                // Guarda o link novo para o próximo pedido
-                newUrlPromise.then(newUrl => {
-                    if (newUrl) {
-                        global.liveShield[key + '_real'] = newUrl;
-                        global.liveShield[key + '_count'] = 0;
-                        console.log(`[LIVE-SHIELD] Novo link guardado para o 3º pedido.`);
-                    }
-                });
-                return;
+        // Se o Tizen insistir MUITO, o link pode ter morrido.
+        if (redirectCount >= 2) {
+            console.log(`[LIVE-SHIELD] Tizen insistiu. A tentar renovar link...`);
+            const freshUrl = await getFreshUrl();
+            if (freshUrl) {
+                global.liveShield[key + '_real'] = freshUrl;
+                global.liveShield[key + '_redirects'] = 0; // Reinicia o ciclo
+                return res.redirect(302, freshUrl);
             }
-        } catch (e) {
-            console.log(`[LIVE-SHIELD] Relay falhou: ${e.message}`);
-        }
-
-        // Se o relay falhar, tenta fazer o Redirect imediato para o novo link
-        const freshUrl = await getFreshUrl();
-        if (freshUrl) {
-            global.liveShield[key + '_real'] = freshUrl;
-            global.liveShield[key + '_count'] = 0;
-            return res.redirect(302, freshUrl);
         }
     }
 
-    // 1º pedido absoluto
+    // 1º pedido absoluto: Vai buscar o link e responde com Fake TS para o Tizen fazer o 2º pedido
     global.liveShield[key] = now;
-    global.liveShield[key + '_count'] = 0;
+    global.liveShield[key + '_redirects'] = 0;
     
+    console.log(`[LIVE-SHIELD] 1º pedido (metadata) -> A obter link do catálogo...`);
     const freshUrl = await getFreshUrl();
     
     if (freshUrl) {
         global.liveShield[key + '_real'] = freshUrl;
-        console.log(`[LIVE-SHIELD] 1º pedido -> Redirect (Zero Banda): ${freshUrl.substring(0, 50)}...`);
-
-        // ✅ PRE-FETCH AOS 90 SEGUNDOS
+        console.log(`[LIVE-SHIELD] URL guardada. A responder com Fake TS.`);
+        
+        // PRE-FETCH para manter o link fresco
         if (!global.liveShield[key + '_prefetch']) {
             global.liveShield[key + '_prefetch'] = true;
             setTimeout(async () => {
@@ -670,10 +626,14 @@ app.get("/live/:ticket", async (req, res) => {
                     global.liveShield[key] = Date.now();
                     console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso!`);
                 }
-            }, 90 * 1000);
+            }, 110 * 1000); // 110 segundos
         }
-        
-        return res.redirect(302, freshUrl);
+
+        // Responde com Fake TS (Tizen vai fechar o player e fazer o 2º pedido)
+        const fakeTs = Buffer.alloc(188, 0);
+        fakeTs[0] = 0x47;
+        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
+        return res.end(fakeTs);
     }
 
     console.log(`[LIVE-SHIELD] Falha ao obter link.`);
