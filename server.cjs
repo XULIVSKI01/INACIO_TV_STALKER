@@ -54,13 +54,15 @@ function rememberConfig(configB64) {
     }
 }
 
-// Um único envio de get_events (mantém sessão viva)
+// ============================================================
+// KEEP-ALIVE (WATCHDOG) — mantém a sessão e o canal ativos
+// ============================================================
 async function sendKeepAlive(list) {
     try {
         const auth = await engine.authenticate(list, list.proxy);
         if (!auth || !auth.api || !auth.token) return false;
 
-        // Deteta canal ativo na NOVA estrutura do liveShield
+        // 1. Detetar canal ativo no liveShield
         let activeChannelId = null;
         if (global.liveShield) {
             for (const [key, entry] of Object.entries(global.liveShield)) {
@@ -77,18 +79,23 @@ async function sendKeepAlive(list) {
             }
         }
 
+        // 2. Construir o URL do watchdog com os parâmetros corretos
         let url;
         if (activeChannelId) {
+            // Canal em reprodução → cur_play_type=1 + event_active_id
             url = `${auth.api}type=watchdog&action=get_events&init=0&cur_play_type=1&event_active_id=${activeChannelId}&buffering_err=0&need_quality=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+            console.log(`[KEEPALIVE] Watchdog ativo para canal ${activeChannelId.substring(0, 8)}...`);
         } else {
+            // Sem canal → apenas mantém a sessão viva
             url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
         }
 
         const res = await axios.get(url, engine.getAxiosOpts(list, {
             headers: auth.authData.headers,
-            timeout: 4000
+            timeout: 5000
         }));
 
+        // 3. Atualizar token se o portal devolver um novo
         const newToken = res.data?.js?.token;
         if (newToken && newToken !== auth.token) {
             auth.token = newToken;
@@ -98,11 +105,13 @@ async function sendKeepAlive(list) {
             console.log(`[KEEPALIVE] Token renovado para ${list.name || list.url}`);
         }
         return true;
-    } catch (e) { return false; }
+    } catch (e) {
+        console.log(`[KEEPALIVE] Erro: ${e.message}`);
+        return false;
+    }
 }
 
-
-// Loop background — a cada 2 minutos para cada portal conhecido
+// Loop principal — a cada 120 segundos (2 minutos)
 setInterval(async () => {
     for (const cfgB64 of global.recentConfigs) {
         try {
@@ -116,7 +125,7 @@ setInterval(async () => {
             }
         } catch(e) { /* ignorar */ }
     }
-}, 30 * 1000);   // ✅ Mudou de 2 minutos para 30 segundos
+}, 120 * 1000);   // ⚠️ 120 segundos = 2 minutos (era 30s)
 
 const PORT = process.env.PORT || 7860;
 const app = express();
