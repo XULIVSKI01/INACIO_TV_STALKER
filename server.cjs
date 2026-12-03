@@ -100,7 +100,7 @@ async function sendKeepAlive(list) {
         return true;
     } catch (e) { return false; }
 }
-}
+
 
 // Loop background — a cada 2 minutos para cada portal conhecido
 setInterval(async () => {
