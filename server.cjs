@@ -535,7 +535,7 @@ function updateMasterCheckbox(groupId) {
 
 
                 
-                // ===== ROTA LIVE (LÓGICA META-SHIELD + KEEPALIVE CORRIGIDO) =====
+                // ===== ROTA LIVE (LÓGICA META-SHIELD CORRIGIDA) =====
 app.get("/live/:ticket", async (req, res) => {
     const { ticket } = req.params;
     if (!global.directTickets) return res.status(404).send('no tickets');
@@ -564,7 +564,6 @@ app.get("/live/:ticket", async (req, res) => {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (!auth) return null;
             
-            console.log(`[LIVE-SHIELD] A obter link fresco para ${targetId}...`);
             const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
             
             for (let p = 1; p <= 5; p++) {
@@ -581,32 +580,36 @@ app.get("/live/:ticket", async (req, res) => {
         return null;
     };
 
-    if (global.liveShield[key] && now - global.liveShield[key] < 60000) {
+    // ✅ PROTECÇÃO: O Tizen faz um HEAD (sonda) antes do GET. Responde OK e termina.
+    if (req.method === 'HEAD') {
+        res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+        return res.end();
+    }
+
+    // Se já temos um estado guardado para este ticket
+    if (global.liveShield[key]) {
         const redirectCount = global.liveShield[key + '_redirects'] || 0;
         const realUrl = global.liveShield[key + '_real'];
 
-        // 2º pedido (o Tizen já recebeu o Fake TS e está a pedir de novo): Redirect
-        if (redirectCount >= 1 && realUrl) {
+        // Se o link morreu (passaram mais de 2 min) ou a TV insistiu 2 vezes, limpamos a cache.
+        if (redirectCount >= 2 || (now - global.liveShield[key] > 120000)) {
+            console.log(`[LIVE-SHIELD] Link expirou ou TV insistiu. A limpar cache e renovar...`);
+            delete global.liveShield[key];
+            delete global.liveShield[key + '_redirects'];
+            delete global.liveShield[key + '_real'];
+            // Não retornamos, deixamos cair no "1º pedido" abaixo para gerar novo link.
+        } 
+        // 2º pedido (o Tizen já recebeu o Fake TS e está a pedir novamente) -> Redirect
+        else if (redirectCount === 1 && realUrl) {
             global.liveShield[key + '_redirects'] = 2;
-            console.log(`[LIVE-SHIELD] Redirecionar (Play) → ${realUrl.substring(0, 50)}...`);
+            console.log(`[LIVE-SHIELD] 2º pedido -> Redirect (Zero Banda) → ${realUrl.substring(0, 50)}...`);
             return res.redirect(302, realUrl);
-        }
-
-        // Se o Tizen insistir MUITO, o link pode ter morrido.
-        if (redirectCount >= 2) {
-            console.log(`[LIVE-SHIELD] Tizen insistiu. A tentar renovar link...`);
-            const freshUrl = await getFreshUrl();
-            if (freshUrl) {
-                global.liveShield[key + '_real'] = freshUrl;
-                global.liveShield[key + '_redirects'] = 0; // Reinicia o ciclo
-                return res.redirect(302, freshUrl);
-            }
         }
     }
 
     // 1º pedido absoluto: Vai buscar o link e responde com Fake TS para o Tizen fazer o 2º pedido
     global.liveShield[key] = now;
-    global.liveShield[key + '_redirects'] = 0;
+    global.liveShield[key + '_redirects'] = 1; // ✅ Marca que já respondemos 1 vez
     
     console.log(`[LIVE-SHIELD] 1º pedido (metadata) -> A obter link do catálogo...`);
     const freshUrl = await getFreshUrl();
@@ -614,8 +617,8 @@ app.get("/live/:ticket", async (req, res) => {
     if (freshUrl) {
         global.liveShield[key + '_real'] = freshUrl;
         console.log(`[LIVE-SHIELD] URL guardada. A responder com Fake TS.`);
-        
-        // PRE-FETCH para manter o link fresco
+
+        // PRE-FETCH aos 110 segundos (para renovar o link antes de morrer)
         if (!global.liveShield[key + '_prefetch']) {
             global.liveShield[key + '_prefetch'] = true;
             setTimeout(async () => {
@@ -624,9 +627,10 @@ app.get("/live/:ticket", async (req, res) => {
                 if (newUrl) {
                     global.liveShield[key + '_real'] = newUrl;
                     global.liveShield[key] = Date.now();
+                    global.liveShield[key + '_redirects'] = 1; // Reinicia a contagem
                     console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso!`);
                 }
-            }, 110 * 1000); // 110 segundos
+            }, 110 * 1000);
         }
 
         // Responde com Fake TS (Tizen vai fechar o player e fazer o 2º pedido)
