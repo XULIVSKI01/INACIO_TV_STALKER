@@ -54,64 +54,34 @@ function rememberConfig(configB64) {
     }
 }
 
-// ============================================================
-// KEEP-ALIVE (WATCHDOG) — mantém a sessão e o canal ativos
-// ============================================================
+// Um único envio de get_events (mantém sessão viva)
 async function sendKeepAlive(list) {
     try {
         const auth = await engine.authenticate(list, list.proxy);
         if (!auth || !auth.api || !auth.token) return false;
 
-        // 1. Detetar canal ativo no liveShield
-        let activeChannelId = null;
-        if (global.liveShield) {
-            for (const [key, entry] of Object.entries(global.liveShield)) {
-                if (!key.startsWith('live_')) continue;
-                if (!entry || typeof entry !== 'object') continue;
-                if (!entry.handedAt || (Date.now() - entry.handedAt) > 5 * 60 * 1000) continue;
-
-                const ticketId = key.replace('live_', '');
-                const ticket = global.directTickets?.get(ticketId);
-                if (ticket && ticket.cmd) {
-                    const match = String(ticket.cmd).match(/\/play\/link\/([a-f0-9-]{8,})/i);
-                    if (match) { activeChannelId = match[1]; break; }
-                }
-            }
-        }
-
-        // 2. Construir o URL do watchdog com os parâmetros corretos
-        let url;
-        if (activeChannelId) {
-            // Canal em reprodução → cur_play_type=1 + event_active_id
-            url = `${auth.api}type=watchdog&action=get_events&init=0&cur_play_type=1&event_active_id=${activeChannelId}&buffering_err=0&need_quality=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-            console.log(`[KEEPALIVE] Watchdog ativo para canal ${activeChannelId.substring(0, 8)}...`);
-        } else {
-            // Sem canal → apenas mantém a sessão viva
-            url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-        }
-
+        const url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
         const res = await axios.get(url, engine.getAxiosOpts(list, {
             headers: auth.authData.headers,
-            timeout: 5000
+            timeout: 4000
         }));
 
-        // 3. Atualizar token se o portal devolver um novo
+        // Se o portal devolveu novo token, atualiza a cache
         const newToken = res.data?.js?.token;
         if (newToken && newToken !== auth.token) {
             auth.token = newToken;
             auth.authData.headers['Authorization'] = `Bearer ${newToken}`;
             auth.authData.headers.Cookie = auth.authData.headers.Cookie.replace(/token=[^;]+/, `token=${newToken}`);
             auth.authData.headers.Cookie = auth.authData.headers.Cookie.replace(/access_token=[^;]+/, `access_token=${newToken}`);
-            console.log(`[KEEPALIVE] Token renovado para ${list.name || list.url}`);
         }
+
         return true;
     } catch (e) {
-        console.log(`[KEEPALIVE] Erro: ${e.message}`);
         return false;
     }
 }
 
-// Loop principal — a cada 120 segundos (2 minutos)
+// Loop background — a cada 2 minutos para cada portal conhecido
 setInterval(async () => {
     for (const cfgB64 of global.recentConfigs) {
         try {
@@ -125,7 +95,7 @@ setInterval(async () => {
             }
         } catch(e) { /* ignorar */ }
     }
-}, 120 * 1000);   // ⚠️ 120 segundos = 2 minutos (era 30s)
+}, 2 * 60 * 1000);   // 2 minutos
 
 const PORT = process.env.PORT || 7860;
 const app = express();
@@ -530,130 +500,118 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
+// Este é o META ONDE PARECE FUNCIONA TUDO MAS SO FICOU A DUVIDA
+//NO SERVIDOR 200.WF. Vou testar uns dias e ver se realmente funciona.
+// ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
+app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
+    const { config, listIdx, channelId } = req.params;
+    const type = req.query.type || 'tv';
+    const lists = addon.parseConfig(config);
+    const configData = lists[listIdx];
+    if (!configData) return res.status(400).end();
 
-
-
-
-                
-                // ===== ROTA LIVE (LÓGICA META-SHIELD CORRIGIDA) =====
-app.get("/live/:ticket", async (req, res) => {
-    const { ticket } = req.params;
-    if (!global.directTickets) return res.status(404).send('no tickets');
-    
-    const t = global.directTickets.get(ticket);
-    if (!t || t.exp < Date.now()) {
-        if (global.directTickets) global.directTickets.delete(ticket);
-        return res.status(404).send('ticket expired');
-    }
-
-    const configData = t.config;
-    const key = `live_${ticket}`;
-    if (!global.liveShield) global.liveShield = {};
+    const key = `${config.slice(0,20)}_${channelId}`;
+    if (!global.metaShield) global.metaShield = {};
     const now = Date.now();
 
-    const sanitizeUrl = (url) => {
-        if (!url || typeof url !== 'string') return null;
-        let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-        if (!clean.startsWith('http')) return null;
-        return clean;
-    };
+    // ===== DETEÇÃO DE PLATAFORMA =====
+    const ua = (req.headers['user-agent'] || '').toLowerCase();
+    const isDefinitelyNonTizen = /vlc|mpv/i.test(ua);
 
-    const getFreshUrl = async () => {
-        const targetId = String(t.cmd || '').trim();
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (!auth) return null;
-            
-            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 10000 });
-            
-            for (let p = 1; p <= 5; p++) {
-                const r = await axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts);
-                const items = r.data?.js?.data || [];
-                const found = items.find(i => String(i.id) === targetId || (i.cmd && i.cmd.includes(targetId)));
-                if (found && found.cmd) {
-                    return sanitizeUrl(found.cmd);
-                }
-            }
-        } catch (e) {
-            console.log(`[LIVE-SHIELD] Falha no catálogo: ${e.message}`);
+    // Helper: obtém URL real (sem chamar create_link se o cmd já for URL final)
+    const resolveRealUrl = async () => {
+        const stalkerCmd = decodeURIComponent(channelId);
+        const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+
+        // Se já é URL final e não é localhost → usar directamente
+        if ((cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
+            && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1')) {
+            console.log(`[META-SHIELD] Cmd já é URL final — sem create_link`);
+            return cleanCmd;
         }
-        return null;
+
+        // Caso contrário → create_link normal
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (!auth) return null;
+        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+        const streamUrl = extractUrlFix(linkRes.data?.js);
+        return streamUrl && streamUrl.trim() ? streamUrl.trim() : null;
     };
 
-    // ✅ PROTECÇÃO: O Tizen faz um HEAD (sonda) antes do GET. Responde OK e termina.
-    if (req.method === 'HEAD') {
-        res.writeHead(200, { 'Content-Type': 'video/mp2t' });
-        return res.end();
+    if (isDefinitelyNonTizen) {
+        console.log(`[META-SHIELD] VLC/MPV detectado → redirect direct`);
+        if (global.metaShield[key + '_real'] && now - global.metaShield[key] < 60000) {
+            return res.redirect(302, global.metaShield[key + '_real']);
+        }
+        try {
+            const url = await resolveRealUrl();
+            if (url) {
+                global.metaShield[key] = now;
+                global.metaShield[key + '_real'] = url;
+                console.log(`[META-SHIELD] Direct: ${url.substring(0, 60)}...`);
+                return res.redirect(302, url);
+            }
+        } catch(e) {
+            console.error(`[META-SHIELD] Erro direct: ${e.message}`);
+        }
+        return res.status(500).end();
     }
 
-    // Se já temos um estado guardado para este ticket
-    if (global.liveShield[key]) {
-        const redirectCount = global.liveShield[key + '_redirects'] || 0;
-        const realUrl = global.liveShield[key + '_real'];
+    // Se já redirecionámos 1 vez → fake TS para o Tizen desistir
+    if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
+        const redirectCount = global.metaShield[key + '_redirects'] || 0;
+        const realUrl = global.metaShield[key + '_real'];
 
-        // Se o link morreu (passaram mais de 2 min) ou a TV insistiu 2 vezes, limpamos a cache.
-        if (redirectCount >= 2 || (now - global.liveShield[key] > 120000)) {
-            console.log(`[LIVE-SHIELD] Link expirou ou TV insistiu. A limpar cache e renovar...`);
-            delete global.liveShield[key];
-            delete global.liveShield[key + '_redirects'];
-            delete global.liveShield[key + '_real'];
-            // Não retornamos, deixamos cair no "1º pedido" abaixo para gerar novo link.
-        } 
-        // 2º pedido (o Tizen já recebeu o Fake TS e está a pedir novamente) -> Redirect
-        else if (redirectCount === 1 && realUrl) {
-            global.liveShield[key + '_redirects'] = 2;
-            console.log(`[LIVE-SHIELD] 2º pedido -> Redirect (Zero Banda) → ${realUrl.substring(0, 50)}...`);
+        if (redirectCount < 1 && realUrl) {
+            global.metaShield[key + '_redirects'] = redirectCount + 1;
+            console.log(`[META-SHIELD] Redirecionar #${redirectCount + 1} → portal`);
             return res.redirect(302, realUrl);
         }
-    }
 
-    // 1º pedido absoluto: Vai buscar o link e responde com Fake TS para o Tizen fazer o 2º pedido
-    global.liveShield[key] = now;
-    global.liveShield[key + '_redirects'] = 1; // ✅ Marca que já respondemos 1 vez
-    
-    console.log(`[LIVE-SHIELD] 1º pedido (metadata) -> A obter link do catálogo...`);
-    const freshUrl = await getFreshUrl();
-    
-    if (freshUrl) {
-        global.liveShield[key + '_real'] = freshUrl;
-        console.log(`[LIVE-SHIELD] URL guardada. A responder com Fake TS.`);
-
-        // PRE-FETCH aos 110 segundos (para renovar o link antes de morrer)
-        if (!global.liveShield[key + '_prefetch']) {
-            global.liveShield[key + '_prefetch'] = true;
-            setTimeout(async () => {
-                console.log(`[LIVE-SHIELD] A pré-carregar novo link (background)...`);
-                const newUrl = await getFreshUrl();
-                if (newUrl) {
-                    global.liveShield[key + '_real'] = newUrl;
-                    global.liveShield[key] = Date.now();
-                    global.liveShield[key + '_redirects'] = 1; // Reinicia a contagem
-                    console.log(`[LIVE-SHIELD] Link pré-carregado com sucesso!`);
-                }
-            }, 110 * 1000);
-        }
-
-        // Responde com Fake TS (Tizen vai fechar o player e fazer o 2º pedido)
+        console.log(`[META-SHIELD] Tizen insistiu (${redirectCount + 1}º) → fake TS`);
         const fakeTs = Buffer.alloc(188, 0);
         fakeTs[0] = 0x47;
-        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
+        res.writeHead(200, {
+            'Content-Type': 'video/mp2t',
+            'Content-Length': fakeTs.length,
+            'Connection': 'close'
+        });
         return res.end(fakeTs);
     }
 
-    console.log(`[LIVE-SHIELD] Falha ao obter link.`);
-    return res.status(502).send('Sem link disponível');
-});
+    // 1º pedido = metadata
+    global.metaShield[key] = now;
+    console.log(`[META-SHIELD] 1º pedido (metadata) → a responder localmente`);
 
-// Limpeza do liveShield a cada minuto
+    try {
+        const url = await resolveRealUrl();
+        if (url) {
+            global.metaShield[key + '_real'] = url;
+            console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
+        }
+    } catch(e) {
+        console.error(`[META-SHIELD] Erro ao criar link: ${e.message}`);
+    }
+
+    const fakeTs = Buffer.alloc(188, 0);
+    fakeTs[0] = 0x47;
+    res.writeHead(200, {
+        'Content-Type': 'video/mp2t',
+        'Content-Length': fakeTs.length,
+        'Connection': 'close'
+    });
+    res.end(fakeTs);
+ });
+// Limpeza do metaShield a cada minuto
 setInterval(() => {
-    if (!global.liveShield) return;
+    if (!global.metaShield) return;
     const now = Date.now();
-    Object.keys(global.liveShield).forEach(k => {
-        if (typeof global.liveShield[k] === 'number' && now - global.liveShield[k] > 120000) {
-            delete global.liveShield[k];
-            delete global.liveShield[k + '_real'];
-            delete global.liveShield[k + '_count'];
-            delete global.liveShield[k + '_prefetch'];
+    Object.keys(global.metaShield).forEach(k => {
+        if (typeof global.metaShield[k] === 'number' && now - global.metaShield[k] > 120000) {
+            delete global.metaShield[k];
+            delete global.metaShield[k + '_real'];
+            delete global.metaShield[k + '_redirects'];
         }
     });
 }, 60000);
