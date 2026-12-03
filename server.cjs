@@ -663,8 +663,8 @@ app.get("/live/:ticket", async (req, res) => {
 
     console.log(`[LIVE] Redirect → ${playUrl.substring(0, 70)}...`);
     return res.redirect(302, playUrl);
+    });
             
-
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
