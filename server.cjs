@@ -504,11 +504,11 @@ function updateMasterCheckbox(groupId) {
 //NO SERVIDOR 200.WF. Vou testar uns dias e ver se realmente funciona.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
 // ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
+// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
     
-    // Remove o .m3u8 do ID para apanhar o cmd original
     if (channelId.endsWith('.m3u8')) {
         channelId = channelId.replace('.m3u8', '');
     }
@@ -522,6 +522,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
+    // ✅ GERIR A SEQUÊNCIA (Para o Stremio saber que o vídeo continua)
+    if (!global.hlsSequence) global.hlsSequence = {};
+    if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
+    global.hlsSequence[uuid]++;
+    const currentSeq = global.hlsSequence[uuid];
+
     const getFreshUrl = async () => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
@@ -533,7 +539,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
             }
         } catch(e) {}
 
-        // Fallback: vai ao catálogo buscar o link
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
@@ -555,15 +560,17 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
-        console.log(`[HLS-SHIELD] ✅ M3U8 gerado com link fresco para ${uuid.substring(0, 8)}...`);
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
+        // ✅ O SEGREDO ESTÁ AQUI: PLAYLIST-TYPE:EVENT + SEQUÊNCIA DINÂMICA
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:120
-#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
 #EXTINF:120.0,
 ${freshUrl}`;
         
