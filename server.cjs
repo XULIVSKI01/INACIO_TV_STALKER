@@ -565,13 +565,16 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ O SEGREDO ESTÁ AQUI: PLAYLIST-TYPE:EVENT + SEQUÊNCIA DINÂMICA
+        // ✅ ADICIONADO: #EXT-X-DISCONTINUITY (evita voltar atrás no tempo)
+        // ✅ ALTERADO: 85s em vez de 100s (evita congelamentos dando mais buffer)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:120
+#EXT-X-TARGETDURATION:85
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-DISCONTINUITY-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
-#EXTINF:100.0,
+#EXT-X-DISCONTINUITY
+#EXTINF:85.0,
 ${freshUrl}`;
         
         res.send(m3u8);
