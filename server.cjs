@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA + RELÓGIO E TIZEN) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA + RELÓGIO FIXO E REDIRECT) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -516,7 +516,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     
-    // Pega o User-Agent do Tizen para enganar o tit4nium
     const tizenUA = req.headers['user-agent'] || 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36';
 
     const fixLocalhost = (url) => {
@@ -539,6 +538,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
+    // ✅ RELÓGIO FIXO: Cria uma hora de início e soma 105s a cada pedido
+    if (!global.hlsStartTime) global.hlsStartTime = {};
+    if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+    const programTime = new Date(global.hlsStartTime[uuid] + ((currentSeq - 1) * 105000)).toISOString();
+
     const getFreshUrl = async () => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
@@ -559,26 +563,25 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 if (initialUrl) {
                     initialUrl = initialUrl.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
                     
-                    // ✅ TENTAR APANHAR O REDIRECT PARA O SSL.I-MAIN USANDO O USER-AGENT DA TV
+                    // ✅ SEGUIR O REDIRECT DO TIT4NIUM (Até 5 saltos)
                     try {
                         const headRes = await axios.get(initialUrl, {
                             headers: { 
                                 ...auth.authData.headers,
-                                'User-Agent': tizenUA // Finge ser a TV!
+                                'User-Agent': tizenUA 
                             },
-                            maxRedirects: 0,
+                            maxRedirects: 5, // Segue o redirect até ao ssl.i-main
                             validateStatus: (status) => status >= 200 && status < 400,
                             timeout: 5000
                         });
                         
-                        if (headRes.status >= 300 && headRes.status < 400 && headRes.headers.location) {
-                            let redirectUrl = headRes.headers.location;
-                            if (!redirectUrl.startsWith('http')) {
-                                const u = new URL(initialUrl);
-                                redirectUrl = new URL(redirectUrl, u.origin).toString();
-                            }
-                            console.log(`[HLS-SHIELD] ✅ Redirect apanhado: ${redirectUrl.substring(0, 50)}`);
-                            return redirectUrl;
+                        // Se seguiu o redirect, a URL final está aqui:
+                        let finalUrl = headRes.request?.res?.responseUrl || initialUrl;
+                        
+                        // Se for um stream de vídeo ou .ts, devolve o link final!
+                        if (finalUrl && finalUrl !== initialUrl) {
+                            console.log(`[HLS-SHIELD] ✅ Redirect apanhado: ${finalUrl.substring(0, 50)}`);
+                            return finalUrl;
                         }
                     } catch(err) {}
                     
@@ -599,15 +602,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ ACERTAR O RELÓGIO: Adicionada a data/hora exata atual
-        const now = new Date().toISOString();
-        
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:105
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
-#EXT-X-PROGRAM-DATE-TIME:${now}
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXTINF:105.0,
 ${freshUrl}`;
         
