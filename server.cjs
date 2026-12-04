@@ -38,7 +38,7 @@ function extractUrlFix(jsData) {
         return url;
     }
 }
-/*
+
 // ============================================================
 // KEEP-ALIVE: mantém a sessão do portal viva (como um MAG real)
 // ============================================================
@@ -53,7 +53,7 @@ function rememberConfig(configB64) {
         global.recentConfigs.delete(first);
     }
 }
-
+/*
 // Um único envio de get_events (mantém sessão viva)
 async function sendKeepAlive(list) {
     try {
