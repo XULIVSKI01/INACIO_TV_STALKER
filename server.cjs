@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA - VERSÃO QUE FUNCIONA) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA - REDIRECT CAPTURADO) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -523,14 +523,53 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
+    // User-Agent para o portal não bloquear o nosso pedido de redirect
+    const tizenUA = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36';
+
     const getFreshUrl = async () => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
+                // 1. Tenta obter o link pelo create_link normal
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                const freshUrl = extractUrlFix(linkRes.data?.js);
-                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
+                let freshUrl = extractUrlFix(linkRes.data?.js);
+
+                // 2. Se o link tiver localhost, o servidor vai buscar o redirect do ssl.i-main
+                if (freshUrl && (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1'))) {
+                    let base = configData.url.trim();
+                    if (base.endsWith('/c/')) base = base.slice(0, -3);
+                    if (base.endsWith('/')) base = base.slice(0, -1);
+                    
+                    const targetUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    
+                    try {
+                        // Pede o link ao portal, mas sem seguir o redirect (para apanhar o ssl.i-main)
+                        const headRes = await axios.get(targetUrl, {
+                            headers: { 
+                                ...auth.authData.headers,
+                                'User-Agent': tizenUA 
+                            },
+                            maxRedirects: 0, 
+                            validateStatus: (status) => status >= 200 && status < 400,
+                            timeout: 5000
+                        });
+                        
+                        if (headRes.status >= 300 && headRes.status < 400 && headRes.headers.location) {
+                            let redirectUrl = headRes.headers.location;
+                            if (!redirectUrl.startsWith('http')) {
+                                const u = new URL(targetUrl);
+                                redirectUrl = new URL(redirectUrl, u.origin).toString();
+                            }
+                            console.log(`[HLS-SHIELD] ✅ Redirect apanhado: ${redirectUrl.substring(0, 50)}`);
+                            return redirectUrl; // Entrega o link do CDN final à TV
+                        }
+                    } catch(err) {
+                        console.log(`[HLS-SHIELD] ⚠️ Redirect falhou, devolve localhost.`);
+                    }
+                }
+
+                if (freshUrl && freshUrl.startsWith('http')) return freshUrl;
             }
         } catch(e) {}
 
@@ -560,7 +599,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ 90 SEGUNDOS + DISCONTINUITY (Removeu o EVENT e PROGRAM-DATE-TIME)
+        // ✅ 90s + DISCONTINUITY (Removeu tudo o que causava o salto para a frente)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:90
