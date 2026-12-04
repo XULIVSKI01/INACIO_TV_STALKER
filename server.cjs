@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA + RELÓGIO FIXO E REDIRECT) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA - VERSÃO QUE FUNCIONA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -515,21 +515,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    
-    const tizenUA = req.headers['user-agent'] || 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36';
-
-    const fixLocalhost = (url) => {
-        if (!url) return null;
-        let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-        if (clean.includes('localhost') || clean.includes('127.0.0.1')) {
-            let base = configData.url.trim();
-            if (base.endsWith('/c/')) base = base.slice(0, -3);
-            if (base.endsWith('/')) base = base.slice(0, -1);
-            clean = clean.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-        }
-        return clean.startsWith('http') ? clean : null;
-    };
-
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
@@ -538,77 +523,50 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
-    // ✅ RELÓGIO FIXO: Cria uma hora de início e soma 105s a cada pedido
-    if (!global.hlsStartTime) global.hlsStartTime = {};
-    if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
-    const programTime = new Date(global.hlsStartTime[uuid] + ((currentSeq - 1) * 105000)).toISOString();
-
     const getFreshUrl = async () => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                let initialUrl = null;
-                
-                if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
-                    let base = configData.url.trim();
-                    if (base.endsWith('/c/')) base = base.slice(0, -3);
-                    if (base.endsWith('/')) base = base.slice(0, -1);
-                    initialUrl = cleanCmd.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-                } else {
-                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                    initialUrl = extractUrlFix(linkRes.data?.js);
-                }
-
-                if (initialUrl) {
-                    initialUrl = initialUrl.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                    
-                    // ✅ SEGUIR O REDIRECT DO TIT4NIUM (Até 5 saltos)
-                    try {
-                        const headRes = await axios.get(initialUrl, {
-                            headers: { 
-                                ...auth.authData.headers,
-                                'User-Agent': tizenUA 
-                            },
-                            maxRedirects: 5, // Segue o redirect até ao ssl.i-main
-                            validateStatus: (status) => status >= 200 && status < 400,
-                            timeout: 5000
-                        });
-                        
-                        // Se seguiu o redirect, a URL final está aqui:
-                        let finalUrl = headRes.request?.res?.responseUrl || initialUrl;
-                        
-                        // Se for um stream de vídeo ou .ts, devolve o link final!
-                        if (finalUrl && finalUrl !== initialUrl) {
-                            console.log(`[HLS-SHIELD] ✅ Redirect apanhado: ${finalUrl.substring(0, 50)}`);
-                            return finalUrl;
-                        }
-                    } catch(err) {}
-                    
-                    return initialUrl;
-                }
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                const freshUrl = extractUrlFix(linkRes.data?.js);
+                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
             }
         } catch(e) {}
 
-        return fixLocalhost(cleanCmd);
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+            for (let p = 1; p <= 30; p++) {
+                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                const r = await axios.get(`${auth.api}${q}`, opts);
+                const items = r.data?.js?.data || r.data?.js || [];
+                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                if (found && found.cmd) {
+                    return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                }
+            }
+        } catch(e) {}
+        
+        return cleanCmd.startsWith('http') ? cleanCmd : null;
     };
 
     try {
         const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
-        console.log(`[HLS-SHIELD] ✅ Tizen M3U8 (Seq: ${currentSeq}) gerado.`);
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
+        // ✅ 90 SEGUNDOS + DISCONTINUITY (Removeu o EVENT e PROGRAM-DATE-TIME)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:105
+#EXT-X-TARGETDURATION:90
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
-#EXT-X-PROGRAM-DATE-TIME:${programTime}
-#EXTINF:105.0,
+#EXTINF:90.0,
 ${freshUrl}`;
         
         res.send(m3u8);
