@@ -557,7 +557,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     };
 
     try {
-        const freshUrl = await getFreshUrl();
+                const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
         console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
@@ -565,24 +565,18 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ ADICIONADO: #EXT-X-DISCONTINUITY (evita voltar atrás no tempo)
-        // ✅ ALTERADO: 85s em vez de 100s (evita congelamentos dando mais buffer)
+        // Aumentado para 110s (quase 2 minutos) para reduzir a frequência de recuos
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:85
+#EXT-X-TARGETDURATION:110
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-DISCONTINUITY-SEQUENCE:${currentSeq}
+#EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-DISCONTINUITY
-#EXTINF:85.0,
+#EXTINF:110.0,
 ${freshUrl}`;
         
         res.send(m3u8);
-    } catch(e) {
-        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
-        if (!res.headersSent) res.status(500).end();
-    }
-});
             
 
 /*
