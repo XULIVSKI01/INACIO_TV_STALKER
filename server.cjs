@@ -518,26 +518,57 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const ua = (req.headers['user-agent'] || '').toLowerCase();
     const isDefinitelyNonTizen = /vlc|mpv/i.test(ua);
 
-    // Helper: obtém URL real (sem chamar create_link se o cmd já for URL final)
     const resolveRealUrl = async () => {
-        const stalkerCmd = decodeURIComponent(channelId);
-        const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    const stalkerCmd = decodeURIComponent(channelId);
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
 
-        // Se já é URL final e não é localhost → usar directamente
-        if ((cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
-            && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1')) {
-            console.log(`[META-SHIELD] Cmd já é URL final — sem create_link`);
-            return cleanCmd;
-        }
-
-        // Caso contrário → create_link normal
+    // ⚠️ NOVO: SEMPRE chamar create_link com long_lived=1 para obter URL fresco.
+    // O URL do catálogo pode estar stale (foi gerado há minutos/horas),
+    // e o portal invalida-o quando o scan de catálogo corre.
+    try {
         const auth = await engine.authenticate(configData, configData.proxy);
-        if (!auth) return null;
-        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-        const streamUrl = extractUrlFix(linkRes.data?.js);
-        return streamUrl && streamUrl.trim() ? streamUrl.trim() : null;
-    };
+        if (auth) {
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+            const freshUrl = extractUrlFix(linkRes.data?.js);
+            if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) {
+                console.log(`[META-SHIELD] ✅ create_link fresco: ${freshUrl.substring(0, 70)}...`);
+                return freshUrl.trim();
+            }
+            console.log(`[META-SHIELD] ⚠️ create_link sem URL válida, a tentar só o UUID`);
+        }
+    } catch(e) {
+        console.log(`[META-SHIELD] create_link falhou: ${e.message}`);
+    }
+
+    // Fallback A: tentar create_link só com o UUID extraído do URL
+    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    if (uuidMatch && uuidMatch[1]) {
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuidMatch[1])}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                const freshUrl = extractUrlFix(linkRes.data?.js);
+                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) {
+                    console.log(`[META-SHIELD] ✅ create_link (uuid) fresco: ${freshUrl.substring(0, 70)}...`);
+                    return freshUrl.trim();
+                }
+            }
+        } catch(e) {
+            console.log(`[META-SHIELD] create_link (uuid) falhou: ${e.message}`);
+        }
+    }
+
+    // Fallback B: usar o URL do catálogo directamente (pode estar stale)
+    if ((cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
+        && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1')) {
+        console.log(`[META-SHIELD] Fallback para cmd directo (pode estar stale)`);
+        return cleanCmd;
+    }
+
+    return null;
+};
 
     if (isDefinitelyNonTizen) {
         console.log(`[META-SHIELD] VLC/MPV detectado → redirect direct`);
