@@ -38,7 +38,7 @@ function extractUrlFix(jsData) {
         return url;
     }
 }
-
+/*
 // ============================================================
 // KEEP-ALIVE: mantém a sessão do portal viva (como um MAG real)
 // ============================================================
@@ -93,9 +93,9 @@ setInterval(async () => {
                     console.log(`[KEEPALIVE] ✅ ${list.name || list.url} — sessão viva`);
                 }
             }
-        } catch(e) { /* ignorar */ }
+        } catch(e) { /* ignorar */ }  /*
     }
-}, 2 * 60 * 1000);   // 2 minutos
+}, 2 * 60 * 1000);   // 2 minutos  */
 
 const PORT = process.env.PORT || 7860;
 const app = express();
