@@ -571,7 +571,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 #EXT-X-TARGETDURATION:120
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
-#EXTINF:120.0,
+#EXTINF:100.0,
 ${freshUrl}`;
         
         res.send(m3u8);
