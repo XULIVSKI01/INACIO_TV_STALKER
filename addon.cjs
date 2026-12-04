@@ -298,7 +298,7 @@ const addon = {
                 }
 
                 const sAct = "get_ordered_list";
-                const chCheckCat = type === "tv" ? "&force_ch_link_check=1" : "";
+                const chCheckCat = "";   // ⚠️ NUNCA forçar no catálogo — invalida links em uso
                 const fullKey = `stalker_full_${config.url}_${type}_${effectiveGenre || 'all'}`;
 
                 const self = this;
