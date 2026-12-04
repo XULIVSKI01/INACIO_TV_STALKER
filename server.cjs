@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA - REDIRECT CAPTURADO) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA - RENOVAÇÃO A 30s) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -523,28 +523,39 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
-    // User-Agent para o portal não bloquear o nosso pedido de redirect
     const tizenUA = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36';
 
     const getFreshUrl = async () => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // 1. Tenta obter o link pelo create_link normal
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                let freshUrl = extractUrlFix(linkRes.data?.js);
+                let targetUrl = null;
 
-                // 2. Se o link tiver localhost, o servidor vai buscar o redirect do ssl.i-main
-                if (freshUrl && (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1'))) {
+                // 1. Se o cleanCmd já for localhost, usamos ele.
+                if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
                     let base = configData.url.trim();
                     if (base.endsWith('/c/')) base = base.slice(0, -3);
                     if (base.endsWith('/')) base = base.slice(0, -1);
+                    targetUrl = cleanCmd.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                } else {
+                    // 2. Senão, pedimos um link novo (my-i10)
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                    let freshUrl = extractUrlFix(linkRes.data?.js);
                     
-                    const targetUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-                    
+                    if (freshUrl && (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1'))) {
+                        let base = configData.url.trim();
+                        if (base.endsWith('/c/')) base = base.slice(0, -3);
+                        if (base.endsWith('/')) base = base.slice(0, -1);
+                        targetUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    } else {
+                        targetUrl = freshUrl;
+                    }
+                }
+
+                if (targetUrl && targetUrl.startsWith('http')) {
+                    // 3. O SEGREDO: Vamos tentar apanhar o redirect do ssl.i-main SEMPRE
                     try {
-                        // Pede o link ao portal, mas sem seguir o redirect (para apanhar o ssl.i-main)
                         const headRes = await axios.get(targetUrl, {
                             headers: { 
                                 ...auth.authData.headers,
@@ -562,14 +573,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                                 redirectUrl = new URL(redirectUrl, u.origin).toString();
                             }
                             console.log(`[HLS-SHIELD] ✅ Redirect apanhado: ${redirectUrl.substring(0, 50)}`);
-                            return redirectUrl; // Entrega o link do CDN final à TV
+                            return redirectUrl; // Devolve o link do CDN
                         }
-                    } catch(err) {
-                        console.log(`[HLS-SHIELD] ⚠️ Redirect falhou, devolve localhost.`);
-                    }
+                    } catch(err) {}
+                    
+                    return targetUrl; // Se não houver redirect, devolve o original
                 }
-
-                if (freshUrl && freshUrl.startsWith('http')) return freshUrl;
             }
         } catch(e) {}
 
@@ -599,13 +608,13 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ 90s + DISCONTINUITY (Removeu tudo o que causava o salto para a frente)
+        // ✅ 30 SEGUNDOS (Obriga o Tizen a pedir o link 4x antes dos 120s)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:90
+#EXT-X-TARGETDURATION:30
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
-#EXTINF:90.0,
+#EXTINF:30.0,
 ${freshUrl}`;
         
         res.send(m3u8);
