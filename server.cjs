@@ -505,6 +505,7 @@ function updateMasterCheckbox(groupId) {
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
 // ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 // ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
+// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -522,7 +523,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ GERIR A SEQUÊNCIA (Para o Stremio saber que o vídeo continua)
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
@@ -557,7 +557,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     };
 
     try {
-                const freshUrl = await getFreshUrl();
+        const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
         console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
@@ -565,7 +565,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // Aumentado para 110s (quase 2 minutos) para reduzir a frequência de recuos
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:110
@@ -577,6 +576,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 ${freshUrl}`;
         
         res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) res.status(500).end();
+    }
+});
             
 
 /*
