@@ -655,6 +655,11 @@ async getStreams(type, id, configBase64, host) {
                     sNum = partsCmd[1];
                 }
 
+                // EXTRAIR APENAS O UUID DO CANAL (O portal rejeita se enviar "ffmpeg http...")
+                let cleanCmd = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                let uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+                let cmdToUse = uuidMatch ? uuidMatch[1] : cleanCmd;
+
                 const linkCacheKey = `${config.url}_${config.mac || ''}_${type}_${realCmd}_${sNum || ''}`;
                 let cmdUrl = null;
 
@@ -677,11 +682,11 @@ async getStreams(type, id, configBase64, host) {
                 else {
                     console.log(`[LINK] A criar link para ${realCmd}...`);
                     const promise = (async () => {
-                        let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
+                        let url = await engine.createStreamLink(auth, config, cmdToUse, type, sNum);
                         if (!url || url.trim() === "") {
                             console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
                             const newAuth = await engine.authenticate(config, config.proxy);
-                            if (newAuth) url = await engine.createStreamLink(newAuth, config, realCmd, type, sNum);
+                            if (newAuth) url = await engine.createStreamLink(newAuth, config, cmdToUse, type, sNum);
                         }
                         return url;
                     })();
