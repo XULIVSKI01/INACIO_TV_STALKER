@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -515,10 +515,23 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    
+    // ✅ CORREÇÃO DO TIT4NIUM (localhost)
+    const fixLocalhost = (url) => {
+        if (!url) return null;
+        let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        if (clean.includes('localhost') || clean.includes('127.0.0.1')) {
+            let base = configData.url.trim();
+            if (base.endsWith('/c/')) base = base.slice(0, -3);
+            if (base.endsWith('/')) base = base.slice(0, -1);
+            clean = clean.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+        }
+        return clean.startsWith('http') ? clean : null;
+    };
+
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ GERIR A SEQUÊNCIA (Para o Stremio saber que o vídeo continua)
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
@@ -528,10 +541,15 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
+                if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
+                    return fixLocalhost(cleanCmd);
+                }
+                
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                const freshUrl = extractUrlFix(linkRes.data?.js);
-                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
+                let freshUrl = extractUrlFix(linkRes.data?.js);
+                freshUrl = fixLocalhost(freshUrl);
+                if (freshUrl) return freshUrl;
             }
         } catch(e) {}
 
@@ -544,30 +562,33 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 const items = r.data?.js?.data || r.data?.js || [];
                 const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
                 if (found && found.cmd) {
-                    return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    let freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    freshUrl = fixLocalhost(freshUrl);
+                    if (freshUrl) return freshUrl;
                 }
             }
         } catch(e) {}
         
-        return cleanCmd.startsWith('http') ? cleanCmd : null;
+        return fixLocalhost(cleanCmd);
     };
 
     try {
         const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
+        console.log(`[HLS-SHIELD] ✅ Tizen M3U8 (Seq: ${currentSeq}) gerado.`);
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*'); 
         
-        // ✅ O SEGREDO ESTÁ AQUI: PLAYLIST-TYPE:EVENT + SEQUÊNCIA DINÂMICA
+        // ✅ O SEGREDO PARA O TIZEN: 90 SEGUNDOS + DISCONTINUITY (Sem EVENT)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:120
+#EXT-X-TARGETDURATION:90
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-PLAYLIST-TYPE:EVENT
-#EXTINF:120.0,
+#EXT-X-DISCONTINUITY
+#EXTINF:90.0,
 ${freshUrl}`;
         
         res.send(m3u8);
