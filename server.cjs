@@ -501,6 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA OTIMIZADO) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -516,7 +517,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     
-    // ✅ NOVO: Corrige o erro do "localhost" para o IP real do portal
+    // ✅ MÁGICA PARA O TIT4NIUM: Troca "localhost" pelo domínio real do portal
     const fixLocalhost = (url) => {
         if (!url) return null;
         let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
@@ -539,11 +540,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // Se o comando já for o URL localhost, corrige diretamente
+                // Se for um link directo do tit4nium (localhost), corrige logo
                 if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
                     return fixLocalhost(cleanCmd);
                 }
                 
+                // Se for my-i10, pede o link normal
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
                 let freshUrl = extractUrlFix(linkRes.data?.js);
@@ -580,11 +582,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ LIVE PLAYLIST SIMPLES (Sem EVENT) - Força o player a pedir a lista nova a cada 90s
+        // ✅ 90 SEGUNDOS (margem de 30s) + DISCONTINUITY (evita saltos no tempo)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:90
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-DISCONTINUITY
 #EXTINF:90.0,
 ${freshUrl}`;
         
@@ -593,8 +596,7 @@ ${freshUrl}`;
         console.log(`[HLS-SHIELD] Erro: ${e.message}`);
         if (!res.headersSent) res.status(500).end();
     }
-});
-            
+}); 
 
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
