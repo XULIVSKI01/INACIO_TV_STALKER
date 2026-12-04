@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA + RELÓGIO E TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -516,7 +516,9 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     
-    // ✅ CORREÇÃO DO TIT4NIUM (localhost)
+    // Pega o User-Agent do Tizen para enganar o tit4nium
+    const tizenUA = req.headers['user-agent'] || 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36';
+
     const fixLocalhost = (url) => {
         if (!url) return null;
         let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
@@ -538,71 +540,55 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const currentSeq = global.hlsSequence[uuid];
 
     const getFreshUrl = async () => {
-    try {
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (auth) {
-            let initialUrl = null;
-            
-            // 1. Obtém o link inicial
-            if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
-                let base = configData.url.trim();
-                if (base.endsWith('/c/')) base = base.slice(0, -3);
-                if (base.endsWith('/')) base = base.slice(0, -1);
-                initialUrl = cleanCmd.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-            } else {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                initialUrl = extractUrlFix(linkRes.data?.js);
-            }
-
-            if (initialUrl) {
-                initialUrl = initialUrl.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                let initialUrl = null;
                 
-                // ✅ NOVO: Apanhar o redirect para ssl.i-main
-                try {
-                    const headRes = await axios.get(initialUrl, {
-                        headers: auth.authData.headers,
-                        maxRedirects: 0, // Não seguir o redirect, apenas ler o Location
-                        validateStatus: (status) => status >= 200 && status < 400,
-                        timeout: 5000
-                    });
-                    
-                    if (headRes.status >= 300 && headRes.status < 400 && headRes.headers.location) {
-                        let redirectUrl = headRes.headers.location;
-                        if (!redirectUrl.startsWith('http')) {
-                            const u = new URL(initialUrl);
-                            redirectUrl = new URL(redirectUrl, u.origin).toString();
-                        }
-                        console.log(`[HLS-SHIELD] ✅ Redirect para CDN apanhado: ${redirectUrl.substring(0, 50)}`);
-                        return redirectUrl; // Devolve o link do ssl.i-main para a TV
-                    }
-                } catch(err) {
-                    console.log(`[HLS-SHIELD] Sem redirect direto, a usar link original.`);
+                if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
+                    let base = configData.url.trim();
+                    if (base.endsWith('/c/')) base = base.slice(0, -3);
+                    if (base.endsWith('/')) base = base.slice(0, -1);
+                    initialUrl = cleanCmd.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                } else {
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                    initialUrl = extractUrlFix(linkRes.data?.js);
                 }
-                
-                return initialUrl;
-            }
-        }
-    } catch(e) { console.log(`[HLS-SHIELD] Erro: ${e.message}`); }
 
-    // Fallback (se auth falhar)
-    try {
-        const auth = await engine.authenticate(configData, configData.proxy);
-        const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-        for (let p = 1; p <= 30; p++) {
-            const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-            const r = await axios.get(`${auth.api}${q}`, opts);
-            const items = r.data?.js?.data || r.data?.js || [];
-            const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-            if (found && found.cmd) {
-                let freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                return fixLocalhost(freshUrl);
+                if (initialUrl) {
+                    initialUrl = initialUrl.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    
+                    // ✅ TENTAR APANHAR O REDIRECT PARA O SSL.I-MAIN USANDO O USER-AGENT DA TV
+                    try {
+                        const headRes = await axios.get(initialUrl, {
+                            headers: { 
+                                ...auth.authData.headers,
+                                'User-Agent': tizenUA // Finge ser a TV!
+                            },
+                            maxRedirects: 0,
+                            validateStatus: (status) => status >= 200 && status < 400,
+                            timeout: 5000
+                        });
+                        
+                        if (headRes.status >= 300 && headRes.status < 400 && headRes.headers.location) {
+                            let redirectUrl = headRes.headers.location;
+                            if (!redirectUrl.startsWith('http')) {
+                                const u = new URL(initialUrl);
+                                redirectUrl = new URL(redirectUrl, u.origin).toString();
+                            }
+                            console.log(`[HLS-SHIELD] ✅ Redirect apanhado: ${redirectUrl.substring(0, 50)}`);
+                            return redirectUrl;
+                        }
+                    } catch(err) {}
+                    
+                    return initialUrl;
+                }
             }
-        }
-    } catch(e) {}
-    
-    return fixLocalhost(cleanCmd);
-};
+        } catch(e) {}
+
+        return fixLocalhost(cleanCmd);
+    };
 
     try {
         const freshUrl = await getFreshUrl();
@@ -612,15 +598,17 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Access-Control-Allow-Origin', '*'); 
         
-        // ✅ O SEGREDO PARA O TIZEN: 90 SEGUNDOS + DISCONTINUITY (Sem EVENT)
+        // ✅ ACERTAR O RELÓGIO: Adicionada a data/hora exata atual
+        const now = new Date().toISOString();
+        
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:90
+#EXT-X-TARGETDURATION:105
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
-#EXTINF:90.0,
+#EXT-X-PROGRAM-DATE-TIME:${now}
+#EXTINF:105.0,
 ${freshUrl}`;
         
         res.send(m3u8);
