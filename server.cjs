@@ -503,149 +503,76 @@ function updateMasterCheckbox(groupId) {
 // Este é o META ONDE PARECE FUNCIONA TUDO MAS SO FICOU A DUVIDA
 //NO SERVIDOR 200.WF. Vou testar uns dias e ver se realmente funciona.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
+// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
-    const { config, listIdx, channelId } = req.params;
-    const type = req.query.type || 'tv';
+    const { config, listIdx } = req.params;
+    let { channelId } = req.params;
+    
+    // Remove o .m3u8 do ID para apanhar o cmd original
+    if (channelId.endsWith('.m3u8')) {
+        channelId = channelId.replace('.m3u8', '');
+    }
+
     const lists = addon.parseConfig(config);
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
-    const key = `${config.slice(0,20)}_${channelId}`;
-    if (!global.metaShield) global.metaShield = {};
-    const now = Date.now();
-
-    // ===== DETEÇÃO DE PLATAFORMA =====
-    const ua = (req.headers['user-agent'] || '').toLowerCase();
-    const isDefinitelyNonTizen = /vlc|mpv/i.test(ua);
-
-    const resolveRealUrl = async () => {
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-
-    // ⚠️ NOVO: SEMPRE chamar create_link com long_lived=1 para obter URL fresco.
-    // O URL do catálogo pode estar stale (foi gerado há minutos/horas),
-    // e o portal invalida-o quando o scan de catálogo corre.
-    try {
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (auth) {
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-            const freshUrl = extractUrlFix(linkRes.data?.js);
-            if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) {
-                console.log(`[META-SHIELD] ✅ create_link fresco: ${freshUrl.substring(0, 70)}...`);
-                return freshUrl.trim();
-            }
-            console.log(`[META-SHIELD] ⚠️ create_link sem URL válida, a tentar só o UUID`);
-        }
-    } catch(e) {
-        console.log(`[META-SHIELD] create_link falhou: ${e.message}`);
-    }
-
-    // Fallback A: tentar create_link só com o UUID extraído do URL
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    if (uuidMatch && uuidMatch[1]) {
+    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+
+    const getFreshUrl = async () => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuidMatch[1])}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
                 const freshUrl = extractUrlFix(linkRes.data?.js);
-                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) {
-                    console.log(`[META-SHIELD] ✅ create_link (uuid) fresco: ${freshUrl.substring(0, 70)}...`);
-                    return freshUrl.trim();
+                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
+            }
+        } catch(e) {}
+
+        // Fallback: vai ao catálogo buscar o link
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+            for (let p = 1; p <= 30; p++) {
+                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                const r = await axios.get(`${auth.api}${q}`, opts);
+                const items = r.data?.js?.data || r.data?.js || [];
+                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                if (found && found.cmd) {
+                    return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
                 }
             }
-        } catch(e) {
-            console.log(`[META-SHIELD] create_link (uuid) falhou: ${e.message}`);
-        }
-    }
-
-    // Fallback B: usar o URL do catálogo directamente (pode estar stale)
-    if ((cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
-        && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1')) {
-        console.log(`[META-SHIELD] Fallback para cmd directo (pode estar stale)`);
-        return cleanCmd;
-    }
-
-    return null;
-};
-
-    if (isDefinitelyNonTizen) {
-        console.log(`[META-SHIELD] VLC/MPV detectado → redirect direct`);
-        if (global.metaShield[key + '_real'] && now - global.metaShield[key] < 60000) {
-            return res.redirect(302, global.metaShield[key + '_real']);
-        }
-        try {
-            const url = await resolveRealUrl();
-            if (url) {
-                global.metaShield[key] = now;
-                global.metaShield[key + '_real'] = url;
-                console.log(`[META-SHIELD] Direct: ${url.substring(0, 60)}...`);
-                return res.redirect(302, url);
-            }
-        } catch(e) {
-            console.error(`[META-SHIELD] Erro direct: ${e.message}`);
-        }
-        return res.status(500).end();
-    }
-
-    // Se já redirecionámos 1 vez → fake TS para o Tizen desistir
-    if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
-        const redirectCount = global.metaShield[key + '_redirects'] || 0;
-        const realUrl = global.metaShield[key + '_real'];
-
-        if (redirectCount < 1 && realUrl) {
-            global.metaShield[key + '_redirects'] = redirectCount + 1;
-            console.log(`[META-SHIELD] Redirecionar #${redirectCount + 1} → portal`);
-            return res.redirect(302, realUrl);
-        }
-
-        console.log(`[META-SHIELD] Tizen insistiu (${redirectCount + 1}º) → fake TS`);
-        const fakeTs = Buffer.alloc(188, 0);
-        fakeTs[0] = 0x47;
-        res.writeHead(200, {
-            'Content-Type': 'video/mp2t',
-            'Content-Length': fakeTs.length,
-            'Connection': 'close'
-        });
-        return res.end(fakeTs);
-    }
-
-    // 1º pedido = metadata
-    global.metaShield[key] = now;
-    console.log(`[META-SHIELD] 1º pedido (metadata) → a responder localmente`);
+        } catch(e) {}
+        
+        return cleanCmd.startsWith('http') ? cleanCmd : null;
+    };
 
     try {
-        const url = await resolveRealUrl();
-        if (url) {
-            global.metaShield[key + '_real'] = url;
-            console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
-        }
-    } catch(e) {
-        console.error(`[META-SHIELD] Erro ao criar link: ${e.message}`);
-    }
+        const freshUrl = await getFreshUrl();
+        if (!freshUrl) return res.status(502).send("Sem link");
 
-    const fakeTs = Buffer.alloc(188, 0);
-    fakeTs[0] = 0x47;
-    res.writeHead(200, {
-        'Content-Type': 'video/mp2t',
-        'Content-Length': fakeTs.length,
-        'Connection': 'close'
-    });
-    res.end(fakeTs);
- });
-// Limpeza do metaShield a cada minuto
-setInterval(() => {
-    if (!global.metaShield) return;
-    const now = Date.now();
-    Object.keys(global.metaShield).forEach(k => {
-        if (typeof global.metaShield[k] === 'number' && now - global.metaShield[k] > 120000) {
-            delete global.metaShield[k];
-            delete global.metaShield[k + '_real'];
-            delete global.metaShield[k + '_redirects'];
-        }
-    });
-}, 60000);
+        console.log(`[HLS-SHIELD] ✅ M3U8 gerado com link fresco para ${uuid.substring(0, 8)}...`);
+
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        
+        const m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:120
+#EXT-X-MEDIA-SEQUENCE:0
+#EXTINF:120.0,
+${freshUrl}`;
+        
+        res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) res.status(500).end();
+    }
+});
             
 
 /*
