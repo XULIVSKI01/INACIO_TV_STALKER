@@ -500,11 +500,6 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// Este é o META ONDE PARECE FUNCIONA TUDO MAS SO FICOU A DUVIDA
-//NO SERVIDOR 200.WF. Vou testar uns dias e ver se realmente funciona.
-// ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
-// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
-// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 // ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
@@ -520,6 +515,18 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    
+    // ✅ NOVO: Corrige o erro do "localhost" para o IP real do portal
+    const fixLocalhost = (url) => {
+        if (!url) return null;
+        let clean = url.trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        if (clean.includes('localhost') || clean.includes('127.0.0.1')) {
+            const base = configData.url.replace(/\/c\/?$/, "").replace(/\/$/, "");
+            clean = clean.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+        }
+        return clean.startsWith('http') ? clean : null;
+    };
+
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
@@ -532,10 +539,16 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
+                // Se o comando já for o URL localhost, corrige diretamente
+                if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
+                    return fixLocalhost(cleanCmd);
+                }
+                
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                const freshUrl = extractUrlFix(linkRes.data?.js);
-                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
+                let freshUrl = extractUrlFix(linkRes.data?.js);
+                freshUrl = fixLocalhost(freshUrl);
+                if (freshUrl) return freshUrl;
             }
         } catch(e) {}
 
@@ -548,31 +561,31 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 const items = r.data?.js?.data || r.data?.js || [];
                 const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
                 if (found && found.cmd) {
-                    return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    let freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    freshUrl = fixLocalhost(freshUrl);
+                    if (freshUrl) return freshUrl;
                 }
             }
         } catch(e) {}
         
-        return cleanCmd.startsWith('http') ? cleanCmd : null;
+        return fixLocalhost(cleanCmd);
     };
 
     try {
         const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 20)}...`);
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
+        // ✅ LIVE PLAYLIST SIMPLES (Sem EVENT) - Força o player a pedir a lista nova a cada 90s
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:110
+#EXT-X-TARGETDURATION:90
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-INDEPENDENT-SEGMENTS
-#EXT-X-PLAYLIST-TYPE:EVENT
-#EXT-X-DISCONTINUITY
-#EXTINF:110.0,
+#EXTINF:90.0,
 ${freshUrl}`;
         
         res.send(m3u8);
