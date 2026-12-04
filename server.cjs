@@ -538,39 +538,71 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const currentSeq = global.hlsSequence[uuid];
 
     const getFreshUrl = async () => {
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
-                    return fixLocalhost(cleanCmd);
-                }
-                
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (auth) {
+            let initialUrl = null;
+            
+            // 1. Obtém o link inicial
+            if (cleanCmd.includes('localhost') || cleanCmd.includes('127.0.0.1')) {
+                let base = configData.url.trim();
+                if (base.endsWith('/c/')) base = base.slice(0, -3);
+                if (base.endsWith('/')) base = base.slice(0, -1);
+                initialUrl = cleanCmd.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+            } else {
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                let freshUrl = extractUrlFix(linkRes.data?.js);
-                freshUrl = fixLocalhost(freshUrl);
-                if (freshUrl) return freshUrl;
+                initialUrl = extractUrlFix(linkRes.data?.js);
             }
-        } catch(e) {}
 
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-            for (let p = 1; p <= 30; p++) {
-                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                const r = await axios.get(`${auth.api}${q}`, opts);
-                const items = r.data?.js?.data || r.data?.js || [];
-                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-                if (found && found.cmd) {
-                    let freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                    freshUrl = fixLocalhost(freshUrl);
-                    if (freshUrl) return freshUrl;
+            if (initialUrl) {
+                initialUrl = initialUrl.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                
+                // ✅ NOVO: Apanhar o redirect para ssl.i-main
+                try {
+                    const headRes = await axios.get(initialUrl, {
+                        headers: auth.authData.headers,
+                        maxRedirects: 0, // Não seguir o redirect, apenas ler o Location
+                        validateStatus: (status) => status >= 200 && status < 400,
+                        timeout: 5000
+                    });
+                    
+                    if (headRes.status >= 300 && headRes.status < 400 && headRes.headers.location) {
+                        let redirectUrl = headRes.headers.location;
+                        if (!redirectUrl.startsWith('http')) {
+                            const u = new URL(initialUrl);
+                            redirectUrl = new URL(redirectUrl, u.origin).toString();
+                        }
+                        console.log(`[HLS-SHIELD] ✅ Redirect para CDN apanhado: ${redirectUrl.substring(0, 50)}`);
+                        return redirectUrl; // Devolve o link do ssl.i-main para a TV
+                    }
+                } catch(err) {
+                    console.log(`[HLS-SHIELD] Sem redirect direto, a usar link original.`);
                 }
+                
+                return initialUrl;
             }
-        } catch(e) {}
-        
-        return fixLocalhost(cleanCmd);
-    };
+        }
+    } catch(e) { console.log(`[HLS-SHIELD] Erro: ${e.message}`); }
+
+    // Fallback (se auth falhar)
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+        for (let p = 1; p <= 30; p++) {
+            const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+            const r = await axios.get(`${auth.api}${q}`, opts);
+            const items = r.data?.js?.data || r.data?.js || [];
+            const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+            if (found && found.cmd) {
+                let freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                return fixLocalhost(freshUrl);
+            }
+        }
+    } catch(e) {}
+    
+    return fixLocalhost(cleanCmd);
+};
 
     try {
         const freshUrl = await getFreshUrl();
