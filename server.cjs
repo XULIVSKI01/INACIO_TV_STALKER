@@ -559,16 +559,17 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
         console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
 
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+                res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ O SEGREDO ESTÁ AQUI: PLAYLIST-TYPE:EVENT + SEQUÊNCIA DINÂMICA
+        // ✅ A FÓRMULA DO "VÍDEO INFINITO" PARA A TV
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:120
+#EXT-X-TARGETDURATION:90
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-DISCONTINUITY
 #EXT-X-PLAYLIST-TYPE:EVENT
-#EXTINF:120.0,
+#EXTINF:90.0,
 ${freshUrl}`;
         
         res.send(m3u8);
