@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA UNIFICADO) =====
+// ===== METADATA SHIELD HÍBRIDO (FAKE TS + HLS ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,55 +518,104 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
+    const key = `${config.slice(0,20)}_${channelId}`;
+    if (!global.metaShield) global.metaShield = {};
+    const now = Date.now();
+
+    // ✅ 1. FAKE TS (Apenas para o Tizen no 1º pedido de "leitura")
+    const ua = (req.headers['user-agent'] || '').toLowerCase();
+    const isTizen = ua.includes('tizen') || ua.includes('smart-tv') || ua.includes('samsung');
+
+    if (isTizen && (!global.metaShield[key] || (now - global.metaShield[key] > 30000))) {
+        global.metaShield[key] = now;
+        console.log(`[META-SHIELD] Tizen probe (1º pedido) → Fake TS`);
+        const fakeTs = Buffer.alloc(188, 0);
+        fakeTs[0] = 0x47;
+        res.writeHead(200, {
+            'Content-Type': 'video/mp2t',
+            'Content-Length': fakeTs.length,
+            'Connection': 'close'
+        });
+        return res.end(fakeTs);
+    }
+
+    // ✅ 2. HLS ZERO BANDA (O 2º pedido real que vai renovar a cada 90s)
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
     const getFreshUrl = async () => {
+        // Plano A: Tenta pedir o link diretamente
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
-            if (!auth) return null;
-
-            // 1. Usa o create_link normal
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-            let freshUrl = extractUrlFix(linkRes.data?.js);
-
-            if (!freshUrl) return null;
-
-            // 2. Se vier com localhost, troca pelo IP real do portal
-            if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
-                let base = configData.url.trim();
-                if (base.endsWith('/c/')) base = base.slice(0, -3);
-                if (base.endsWith('/')) base = base.slice(0, -1);
-                freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })).catch(() => ({}));
+                let freshUrl = extractUrlFix(linkRes.data?.js);
+                
+                if (freshUrl && (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1'))) {
+                    let base = configData.url.trim();
+                    if (base.endsWith('/c/')) base = base.slice(0, -3);
+                    if (base.endsWith('/')) base = base.slice(0, -1);
+                    freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                }
+                
+                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
             }
-
-            return freshUrl;
         } catch(e) { 
-            console.log(`[HLS-SHIELD] Erro ao pedir link: ${e.message}`);
-            return null; 
+            console.log(`[HLS] create_link falhou (400), a usar Plano B (Catálogo)...`); 
         }
+
+        // Plano B: Fallback ao catálogo (resolve o erro 400 do my-i10)
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+            for (let p = 1; p <= 30; p++) {
+                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                const r = await axios.get(`${auth.api}${q}`, opts);
+                const items = r.data?.js?.data || r.data?.js || [];
+                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                if (found && found.cmd) {
+                    let freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
+                        let base = configData.url.trim();
+                        if (base.endsWith('/c/')) base = base.slice(0, -3);
+                        if (base.endsWith('/')) base = base.slice(0, -1);
+                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    }
+                    return freshUrl;
+                }
+            }
+        } catch(e) {}
+
+        // Plano C: Devolve o link original limpo
+        let finalUrl = cleanCmd.startsWith('http') ? cleanCmd : null;
+        if (finalUrl && (finalUrl.includes('localhost') || finalUrl.includes('127.0.0.1'))) {
+            let base = configData.url.trim();
+            if (base.endsWith('/c/')) base = base.slice(0, -3);
+            if (base.endsWith('/')) base = base.slice(0, -1);
+            finalUrl = finalUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+        }
+        return finalUrl;
     };
 
     try {
         const freshUrl = await getFreshUrl();
         if (!freshUrl) return res.status(502).send("Sem link");
 
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado.`);
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ 60 SEGUNDOS (Dá margem de 1 minuto antes dos 120s)
-        // ✅ DISCONTINUITY (Avisa a TV para não saltar no tempo)
+        // 90s de validade para pedir novo antes dos 120s expirarem
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
+#EXT-X-TARGETDURATION:90
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
-#EXTINF:60.0,
+#EXTINF:90.0,
 ${freshUrl}`;
         
         res.send(m3u8);
@@ -576,6 +625,16 @@ ${freshUrl}`;
     }
 });
 
+// Limpeza da memória do MetaShield
+setInterval(() => {
+    if (!global.metaShield) return;
+    const now = Date.now();
+    Object.keys(global.metaShield).forEach(k => {
+        if (typeof global.metaShield[k] === 'number' && now - global.metaShield[k] > 60000) {
+            delete global.metaShield[k];
+        }
+    });
+}, 60000);
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
