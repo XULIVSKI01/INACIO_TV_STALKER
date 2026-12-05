@@ -501,11 +501,14 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== METADATA SHIELD HÍBRIDO (FAKE TS + HLS ZERO BANDA) =====
+// ===== METADATA SHIELD HÍBRIDO (FAKE TS + HLS 45s ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
     
-    if (channelId.endsWith('.m3u8')) {
+    // Se for o pedido .m3u8, não fazemos o Fake TS, passamos logo para o HLS
+    const isM3U8Request = channelId.endsWith('.m3u8');
+    if (isM3U8Request) {
         channelId = channelId.replace('.m3u8', '');
     }
 
@@ -522,11 +525,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     if (!global.metaShield) global.metaShield = {};
     const now = Date.now();
 
-    // ✅ 1. FAKE TS (Apenas para o Tizen no 1º pedido de "leitura")
+    // ✅ 1. FAKE TS (Apenas para o Tizen no 1º pedido de "metadata" e não for .m3u8)
     const ua = (req.headers['user-agent'] || '').toLowerCase();
     const isTizen = ua.includes('tizen') || ua.includes('smart-tv') || ua.includes('samsung');
 
-    if (isTizen && (!global.metaShield[key] || (now - global.metaShield[key] > 30000))) {
+    if (isTizen && !isM3U8Request && (!global.metaShield[key] || (now - global.metaShield[key] > 30000))) {
         global.metaShield[key] = now;
         console.log(`[META-SHIELD] Tizen probe (1º pedido) → Fake TS`);
         const fakeTs = Buffer.alloc(188, 0);
@@ -539,7 +542,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         return res.end(fakeTs);
     }
 
-    // ✅ 2. HLS ZERO BANDA (O 2º pedido real que vai renovar a cada 90s)
+    // ✅ 2. HLS ZERO BANDA (O 2º pedido real que vai renovar a cada 45s)
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
@@ -567,7 +570,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
             console.log(`[HLS] create_link falhou (400), a usar Plano B (Catálogo)...`); 
         }
 
-        // Plano B: Fallback ao catálogo (resolve o erro 400 do my-i10)
+        // Plano B: Fallback ao catálogo
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
@@ -608,14 +611,15 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // 90s de validade para pedir novo antes dos 120s expirarem
+        // ✅ 45 SEGUNDOS (O Tizen pede o novo link com 75s de margem!)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:90
+#EXT-X-TARGETDURATION:45
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
-#EXTINF:90.0,
+#EXTINF:45.0,
 ${freshUrl}`;
         
         res.send(m3u8);
