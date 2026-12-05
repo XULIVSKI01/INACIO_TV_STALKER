@@ -501,6 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 // ===== METADATA SHIELD (HLS ZERO BANDA) =====
+// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,6 +519,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
+    // ✅ GERIR A SEQUÊNCIA (Para o Stremio saber que o vídeo continua)
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
@@ -560,13 +562,13 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ 30 SEGUNDOS + DISCONTINUITY (Zero Banda)
+        // ✅ O SEGREDO ESTÁ AQUI: PLAYLIST-TYPE:EVENT + SEQUÊNCIA DINÂMICA
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:30
+#EXT-X-TARGETDURATION:120
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-DISCONTINUITY
-#EXTINF:30.0,
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXTINF:120.0,
 ${freshUrl}`;
         
         res.send(m3u8);
@@ -575,17 +577,6 @@ ${freshUrl}`;
         if (!res.headersSent) res.status(500).end();
     }
 });
-
-// Limpeza da memória do MetaShield
-setInterval(() => {
-    if (!global.metaShield) return;
-    const now = Date.now();
-    Object.keys(global.metaShield).forEach(k => {
-        if (typeof global.metaShield[k] === 'number' && now - global.metaShield[k] > 60000) {
-            delete global.metaShield[k];
-        }
-    });
-}, 60000);
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
