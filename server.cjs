@@ -500,25 +500,54 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD UNIVERSAL (HLS EVENT MATEMÁTICO) =====
+// ===== METADATA SHIELD HÍBRIDO UNIVERSAL =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
     
-    if (channelId.endsWith('.m3u8')) {
-        channelId = channelId.replace('.m3u8', '');
-    }
+    // ✅ VERIFICA SE É O PEDIDO HLS OU O PEDIDO FAKE TS
+    const isM3U8 = channelId.endsWith('.m3u8');
+    if (isM3U8) channelId = channelId.replace('.m3u8', '');
 
     const lists = addon.parseConfig(config);
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
+    // =========================================================
+    // FASE 1 e 2: FAKE TS + REDIRECT (Para enganar a TV)
+    // =========================================================
+    if (!isM3U8) {
+        const key = `${config.slice(0,10)}_${channelId}`;
+        if (!global.tsProbe) global.tsProbe = {};
+        
+        if (global.tsProbe[key]) {
+            // O 2º pedido da TV → Manda-a para o HLS (.m3u8)!
+            delete global.tsProbe[key];
+            console.log(`[SHIELD] 2º pedido → Redirect para HLS`);
+            return res.redirect(302, req.originalUrl.split('?')[0] + '.m3u8');
+        }
+        
+        // O 1º pedido da TV → Responde com o Fake TS
+        global.tsProbe[key] = true;
+        console.log(`[SHIELD] 1º pedido → Fake TS (Probe)`);
+        const fakeTs = Buffer.alloc(188, 0);
+        fakeTs[0] = 0x47;
+        res.writeHead(200, {
+            'Content-Type': 'video/mp2t',
+            'Content-Length': fakeTs.length,
+            'Connection': 'close'
+        });
+        return res.end(fakeTs);
+    }
+
+    // =========================================================
+    // FASE 3: HLS ZERO BANDA (Para não morrer aos 2 minutos)
+    // =========================================================
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Evita bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
@@ -532,13 +561,10 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                const axiosOpts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
-                
                 let linkRes;
-                try { linkRes = await axios.get(linkUrl, axiosOpts); } catch(e) { linkRes = {}; }
+                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
                 
                 let url = extractUrlFix(linkRes.data?.js);
-                
                 if (!url) {
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 30; p++) {
@@ -570,15 +596,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ RELÓGIO MATEMÁTICO (A chave para o Stremio não saltar)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
-        // Calcula quantos segundos já passaram desde que o canal começou
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
-        
-        // A sequência é calculada pelo tempo real (ex: 103 segundos / 6 = seq 17)
         const currentSeq = Math.floor(elapsedSeconds / 6);
         const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 6000)).toISOString();
 
