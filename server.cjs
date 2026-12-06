@@ -559,17 +559,16 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
         console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
 
-                                res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+                                        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ 90 SEGUNDOS (Dá 30s de margem para o portal ser lento) + EVENT + DISCONTINUITY
+        // ✅ 10 SEGUNDOS + EVENT (Sem DISCONTINUITY para não limpar o buffer)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:90
+#EXT-X-TARGETDURATION:10
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
-#EXT-X-DISCONTINUITY
-#EXTINF:90.0,
+#EXTINF:10.0,
 ${freshUrl}`;
         
         res.send(m3u8);
