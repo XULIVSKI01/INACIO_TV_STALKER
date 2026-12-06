@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA - FALSOS SEGMENTOS) =====
+// ===== METADATA SHIELD UNIVERSAL (HLS EVENT ZERO BANDA) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,7 +518,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK
+    // ✅ CACHE DO LINK (Evita bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
@@ -535,11 +535,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 const axiosOpts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
                 
                 let linkRes;
-                try {
-                    linkRes = await axios.get(linkUrl, axiosOpts);
-                } catch(e) {
-                    linkRes = {};
-                }
+                try { linkRes = await axios.get(linkUrl, axiosOpts); } catch(e) { linkRes = {}; }
                 
                 let url = extractUrlFix(linkRes.data?.js);
                 
@@ -556,6 +552,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 
                 if (url) {
                     freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    // ✅ CORREÇÃO DO TIT4NIUM (Localhost)
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
@@ -565,9 +562,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
                 }
             }
-        } catch(e) {
-            console.log(`[HLS] Erro ao pedir link: ${e.message}`);
-        }
+        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
     }
 
     if (!freshUrl) return res.status(502).send("Sem link");
@@ -587,14 +582,14 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         
         const programTime = new Date(global.hlsStartTime[uuid] + ((currentSeq - 1) * 6000)).toISOString();
 
+        // ✅ SHIELD UNIVERSAL: Sem DISCONTINUITY, com EVENT (Mantém o buffer cheio)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:6
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-DISCONTINUITY-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXT-X-DISCONTINUITY
 #EXTINF:6.0,
 ${freshUrl}`;
         
