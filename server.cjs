@@ -581,18 +581,14 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ FALSOS SEGMENTOS (12 pedaços de 10s para enganar o Tizen)
-        let segments = "";
-        for (let i = 0; i < 12; i++) {
-            segments += `#EXTINF:10.0,\n${freshUrl}\n`;
-        }
-
+        // ✅ 1 SEGMENTO DE 20 SEGUNDOS (O Tizen vai pedir a lista 6 vezes antes dos 120s)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:10
+#EXT-X-TARGETDURATION:20
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-PLAYLIST-TYPE:EVENT
-${segments}`;
+#EXT-X-DISCONTINUITY
+#EXTINF:20.0,
+${freshUrl}`;
         
         res.send(m3u8);
     } catch(e) {
