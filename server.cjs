@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS DIRETO MATEMÁTICO - TIZEN) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,12 +518,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (60 segundos para poupar o portal)
+    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 60000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -575,19 +575,19 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ Segmentos de 10 SEGUNDOS para dar mais margem ao Tizen
-        const currentSeq = Math.floor(elapsedSeconds / 10);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 10000)).toISOString();
+        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-        // ✅ SEM DISCONTINUITY! Mantém o buffer da TV cheio.
+        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:10
+#EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:10.0,
+#EXTINF:60.0,
 ${freshUrl}`;
         
         res.send(m3u8);
