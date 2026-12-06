@@ -532,7 +532,16 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })).catch(() => ({}));
+                const axiosOpts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
+                
+                // O problema do parêntese estava provavelmente nesta linha do axios.get
+                let linkRes;
+                try {
+                    linkRes = await axios.get(linkUrl, axiosOpts);
+                } catch(e) {
+                    linkRes = {};
+                }
+                
                 let url = extractUrlFix(linkRes.data?.js);
                 
                 if (!url) {
@@ -558,7 +567,9 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
                 }
             }
-        } catch(e) {}
+        } catch(e) {
+            console.log(`[HLS] Erro ao pedir link: ${e.message}`);
+        }
     }
 
     if (!freshUrl) return res.status(502).send("Sem link");
@@ -573,7 +584,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     
     // ✅ TARGETDURATION: 5 SEGUNDOS (Obriga o Tizen a pedir a lista constantemente)
-    // ✅ SEM DISCONTINUITY, SEM EVENT (O Tizen acha que é uma live contínua)
     const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:5
@@ -582,10 +592,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 ${freshUrl}`;
     
     res.send(m3u8);
-    } catch(e) {
-        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
-        if (!res.headersSent) res.status(500).end();
-    }
 });
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
