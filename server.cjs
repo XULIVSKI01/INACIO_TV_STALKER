@@ -500,8 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA) =====
-// ===== METADATA SHIELD (HLS FALSO - ZERO BANDA) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA - LIVE CACHE PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,59 +518,70 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ GERIR A SEQUÊNCIA (Para o Stremio saber que o vídeo continua)
+    // ✅ CACHE DO LINK: Guarda o link durante 60 segundos
+    if (!global.hlsCache) global.hlsCache = {};
+    const now = Date.now();
+    let freshUrl = null;
+
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 60000)) {
+        freshUrl = global.hlsCache[uuid].url;
+    }
+
+    if (!freshUrl) {
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })).catch(() => ({}));
+                let url = extractUrlFix(linkRes.data?.js);
+                
+                if (!url) {
+                    // Fallback: catálogo
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+                    for (let p = 1; p <= 30; p++) {
+                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                        const r = await axios.get(`${auth.api}${q}`, opts);
+                        const items = r.data?.js?.data || r.data?.js || [];
+                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                        if (found && found.cmd) { url = found.cmd; break; }
+                    }
+                }
+                
+                if (url) {
+                    freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
+                        let base = configData.url.trim();
+                        if (base.endsWith('/c/')) base = base.slice(0, -3);
+                        if (base.endsWith('/')) base = base.slice(0, -1);
+                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    }
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                }
+            }
+        } catch(e) {}
+    }
+
+    if (!freshUrl) return res.status(502).send("Sem link");
+
+    // ✅ SEQUÊNCIA DINÂMICA
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
-    const getFreshUrl = async () => {
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                const freshUrl = extractUrlFix(linkRes.data?.js);
-                if (freshUrl && freshUrl.trim() && freshUrl.startsWith('http')) return freshUrl.trim();
-            }
-        } catch(e) {}
-
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-            for (let p = 1; p <= 30; p++) {
-                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                const r = await axios.get(`${auth.api}${q}`, opts);
-                const items = r.data?.js?.data || r.data?.js || [];
-                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-                if (found && found.cmd) {
-                    return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                }
-            }
-        } catch(e) {}
-        
-        return cleanCmd.startsWith('http') ? cleanCmd : null;
-    };
-
-    try {
-        const freshUrl = await getFreshUrl();
-        if (!freshUrl) return res.status(502).send("Sem link");
-
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 8)}...`);
-
-                                        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        
-        // ✅ 10 SEGUNDOS + EVENT (Sem DISCONTINUITY para não limpar o buffer)
-        const m3u8 = `#EXTM3U
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    
+    // ✅ TARGETDURATION: 5 SEGUNDOS (Obriga o Tizen a pedir a lista constantemente)
+    // ✅ SEM DISCONTINUITY, SEM EVENT (O Tizen acha que é uma live contínua)
+    const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:10
+#EXT-X-TARGETDURATION:5
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-PLAYLIST-TYPE:EVENT
-#EXTINF:10.0,
+#EXTINF:5.0,
 ${freshUrl}`;
-        
-        res.send(m3u8);
+    
+    res.send(m3u8);
     } catch(e) {
         console.log(`[HLS-SHIELD] Erro: ${e.message}`);
         if (!res.headersSent) res.status(500).end();
