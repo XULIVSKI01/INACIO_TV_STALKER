@@ -580,19 +580,23 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
-    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    
-    // ✅ TARGETDURATION: 5 SEGUNDOS (Obriga o Tizen a pedir a lista constantemente)
-    const m3u8 = `#EXTM3U
+            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        
+        // ✅ FALSOS SEGMENTOS: Engana o Tizen para ele reabrir o link a cada 10s
+        let segments = "";
+        for (let i = 0; i < 12; i++) {
+            segments += `#EXTINF:10.0,\n${freshUrl}\n`;
+        }
+
+        const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:5
+#EXT-X-TARGETDURATION:10
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXTINF:5.0,
-${freshUrl}`;
-    
-    res.send(m3u8);
-});
+#EXT-X-PLAYLIST-TYPE:EVENT
+${segments}`;
+        
+        res.send(m3u8);
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
