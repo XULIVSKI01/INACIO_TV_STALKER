@@ -500,54 +500,25 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD HÍBRIDO UNIVERSAL =====
+// ===== METADATA SHIELD (HLS DIRETO MATEMÁTICO - TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
     
-    // ✅ VERIFICA SE É O PEDIDO HLS OU O PEDIDO FAKE TS
-    const isM3U8 = channelId.endsWith('.m3u8');
-    if (isM3U8) channelId = channelId.replace('.m3u8', '');
+    if (channelId.endsWith('.m3u8')) {
+        channelId = channelId.replace('.m3u8', '');
+    }
 
     const lists = addon.parseConfig(config);
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
-    // =========================================================
-    // FASE 1 e 2: FAKE TS + REDIRECT (Para enganar a TV)
-    // =========================================================
-    if (!isM3U8) {
-        const key = `${config.slice(0,10)}_${channelId}`;
-        if (!global.tsProbe) global.tsProbe = {};
-        
-        if (global.tsProbe[key]) {
-            // O 2º pedido da TV → Manda-a para o HLS (.m3u8)!
-            delete global.tsProbe[key];
-            console.log(`[SHIELD] 2º pedido → Redirect para HLS`);
-            return res.redirect(302, req.originalUrl.split('?')[0] + '.m3u8');
-        }
-        
-        // O 1º pedido da TV → Responde com o Fake TS
-        global.tsProbe[key] = true;
-        console.log(`[SHIELD] 1º pedido → Fake TS (Probe)`);
-        const fakeTs = Buffer.alloc(188, 0);
-        fakeTs[0] = 0x47;
-        res.writeHead(200, {
-            'Content-Type': 'video/mp2t',
-            'Content-Length': fakeTs.length,
-            'Connection': 'close'
-        });
-        return res.end(fakeTs);
-    }
-
-    // =========================================================
-    // FASE 3: HLS ZERO BANDA (Para não morrer aos 2 minutos)
-    // =========================================================
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
+    // ✅ CACHE DO LINK (60 segundos para poupar o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
@@ -595,23 +566,28 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     try {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
         
+        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
-        const currentSeq = Math.floor(elapsedSeconds / 6);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 6000)).toISOString();
+        
+        // ✅ Segmentos de 10 SEGUNDOS para dar mais margem ao Tizen
+        const currentSeq = Math.floor(elapsedSeconds / 10);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 10000)).toISOString();
 
+        // ✅ SEM DISCONTINUITY! Mantém o buffer da TV cheio.
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:6
+#EXT-X-TARGETDURATION:10
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:6.0,
+#EXTINF:10.0,
 ${freshUrl}`;
         
         res.send(m3u8);
