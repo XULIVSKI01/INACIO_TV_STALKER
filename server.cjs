@@ -581,22 +581,21 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ RELÓGIO PERFEITO: Cria uma hora de início e soma 20s a cada pedido
+        // ✅ RELÓGIO PERFEITO (Avança 6 segundos por cada pedaço)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
-        // Calcula a hora exata deste bloco (ex: 14:00:00, 14:00:20, 14:00:40...)
-        const programTime = new Date(global.hlsStartTime[uuid] + ((currentSeq - 1) * 20000)).toISOString();
+        const programTime = new Date(global.hlsStartTime[uuid] + ((currentSeq - 1) * 6000)).toISOString();
 
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:20
+#EXT-X-TARGETDURATION:6
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY-SEQUENCE:${currentSeq}
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-DISCONTINUITY
-#EXTINF:20.0,
+#EXTINF:6.0,
 ${freshUrl}`;
         
         res.send(m3u8);
