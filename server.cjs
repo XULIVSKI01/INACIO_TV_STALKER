@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD UNIVERSAL (HLS EVENT ZERO BANDA) =====
+// ===== METADATA SHIELD UNIVERSAL (HLS EVENT MATEMÁTICO) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -552,7 +552,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 
                 if (url) {
                     freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                    // ✅ CORREÇÃO DO TIT4NIUM (Localhost)
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
@@ -567,22 +566,22 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    if (!global.hlsSequence) global.hlsSequence = {};
-    if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
-    global.hlsSequence[uuid]++;
-    const currentSeq = global.hlsSequence[uuid];
-
     try {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ RELÓGIO PERFEITO (Avança 6 segundos por cada pedaço)
+        // ✅ RELÓGIO MATEMÁTICO (A chave para o Stremio não saltar)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
-        const programTime = new Date(global.hlsStartTime[uuid] + ((currentSeq - 1) * 6000)).toISOString();
+        // Calcula quantos segundos já passaram desde que o canal começou
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
+        
+        // A sequência é calculada pelo tempo real (ex: 103 segundos / 6 = seq 17)
+        const currentSeq = Math.floor(elapsedSeconds / 6);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 6000)).toISOString();
 
-        // ✅ SHIELD UNIVERSAL: Sem DISCONTINUITY, com EVENT (Mantém o buffer cheio)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:6
