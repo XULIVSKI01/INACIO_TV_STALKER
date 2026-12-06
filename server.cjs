@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS ZERO BANDA - LIVE CACHE PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS ZERO BANDA - FALSOS SEGMENTOS) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,7 +518,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK: Guarda o link durante 60 segundos
+    // ✅ CACHE DO LINK
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
@@ -534,7 +534,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 const axiosOpts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
                 
-                // O problema do parêntese estava provavelmente nesta linha do axios.get
                 let linkRes;
                 try {
                     linkRes = await axios.get(linkUrl, axiosOpts);
@@ -545,7 +544,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 let url = extractUrlFix(linkRes.data?.js);
                 
                 if (!url) {
-                    // Fallback: catálogo
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 30; p++) {
                         const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
@@ -574,16 +572,16 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    // ✅ SEQUÊNCIA DINÂMICA
     if (!global.hlsSequence) global.hlsSequence = {};
     if (!global.hlsSequence[uuid]) global.hlsSequence[uuid] = 0;
     global.hlsSequence[uuid]++;
     const currentSeq = global.hlsSequence[uuid];
 
-            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    try {
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         
-        // ✅ FALSOS SEGMENTOS: Engana o Tizen para ele reabrir o link a cada 10s
+        // ✅ FALSOS SEGMENTOS (12 pedaços de 10s para enganar o Tizen)
         let segments = "";
         for (let i = 0; i < 12; i++) {
             segments += `#EXTINF:10.0,\n${freshUrl}\n`;
@@ -597,6 +595,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 ${segments}`;
         
         res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) res.status(500).end();
+    }
+});
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
