@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS 45s + ANTI-RETRY + CACHE CURTO) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,12 +518,21 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
-    if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
+    const lockKey = `${configData.url}_${uuid}`;
+    
+    // ✅ ANTI-RETRY (Bloqueia spam de pedidos em menos de 3s)
+    if (!global.requestLock) global.requestLock = {};
+    if (global.requestLock[lockKey] && (now - global.requestLock[lockKey] < 3000)) {
+        return res.status(200).send("#EXTM3U\n"); 
+    }
+    global.requestLock[lockKey] = now;
+
+    // ✅ CACHE CURTO (Apenas 10s para evitar pedidos duplos do Tizen, mas forçar link novo a cada 45s)
+    if (!global.hlsCache) global.hlsCache = {};
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 10000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -568,26 +577,24 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
-        const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+        // ✅ Segmentos de 45 SEGUNDOS
+        const currentSeq = Math.floor(elapsedSeconds / 45);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
 
-        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
+#EXT-X-TARGETDURATION:45
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:60.0,
+#EXTINF:45.0,
 ${freshUrl}`;
         
         res.send(m3u8);
