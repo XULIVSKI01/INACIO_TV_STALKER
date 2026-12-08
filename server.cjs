@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS UNIVERSAL ESTÁVEL) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN + MAC INJECT) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,13 +518,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    const now = Date.now();
-    
-    // ✅ CACHE INTELIGENTE: 50 SEGUNDOS (Evita bloquear o portal e dá margem à TV)
+    // ✅ CACHE DO LINK (90 segundos)
     if (!global.hlsCache) global.hlsCache = {};
+    const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 50000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -550,12 +549,20 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 
                 if (url) {
                     freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    
+                    // Corrige o localhost
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
+
+                    // ✅ INJETAR O MAC (Para servidores que exigem autenticação no link)
+                    if (configData.mac) {
+                        freshUrl += (freshUrl.includes('?') ? '&' : '?') + 'mac=' + encodeURIComponent(configData.mac);
+                    }
+
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
                 }
             }
@@ -569,24 +576,27 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
+        // ✅ RELÓGIO MATEMÁTICO (Com o ajuste de -10s para não recuar no início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
-        // ✅ Relógio recuado 10s para o arranque ser perfeito
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now() - 10000;
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        const currentSeq = Math.floor(elapsedSeconds / 45);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+
+        // ✅ Log para vermos o link final que a TV vai receber
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) Link enviado: ${freshUrl.substring(0, 100)}...`);
 
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:45
+#EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:45.0,
+#EXTINF:60.0,
 ${freshUrl}`;
         
         res.send(m3u8);
