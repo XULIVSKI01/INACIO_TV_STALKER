@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS UNIVERSAL ESTÁVEL) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,12 +518,13 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
-    if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
+    
+    // ✅ CACHE INTELIGENTE: 50 SEGUNDOS (Evita bloquear o portal e dá margem à TV)
+    if (!global.hlsCache) global.hlsCache = {};
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 50000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -568,26 +569,24 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
-        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+        // ✅ Relógio recuado 10s para o arranque ser perfeito
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now() - 10000;
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
-        const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+        const currentSeq = Math.floor(elapsedSeconds / 45);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
 
-        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
+#EXT-X-TARGETDURATION:45
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:60.0,
+#EXTINF:45.0,
 ${freshUrl}`;
         
         res.send(m3u8);
