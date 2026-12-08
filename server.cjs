@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN + MAC INJECT) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,7 +518,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos)
+    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
@@ -549,42 +549,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 
                 if (url) {
                     freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                    
-                    // ✅ Corrige o localhost
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-
-                    // ✅ CAÇA-REDIRECT (Otimizado): Se o link for do fenixtv, tenta apanhar o CDN final
-                    if (freshUrl.includes('fenixtv')) {
-                        try {
-                            const followRes = await axios.get(freshUrl, {
-                                headers: { 
-                                    ...auth.authData.headers,
-                                    'User-Agent': 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3' 
-                                },
-                                maxRedirects: 5, 
-                                timeout: 5000
-                            });
-                            // Se o axios seguiu o redirect, a URL final está em request.res.responseUrl
-                            let finalUrl = followRes.request?.res?.responseUrl || followRes.config?.url;
-                            if (finalUrl && finalUrl !== freshUrl) {
-                                console.log(`[HLS-SHIELD] ✅ Redirect do fenixtv apanhado: ${finalUrl.substring(0, 50)}...`);
-                                freshUrl = finalUrl;
-                            }
-                        } catch(err) {
-                            // Ignora erro se não houver redirect
-                        }
-                    }
-
-                    // ✅ INJETAR O MAC (Para o fenixtv tentar autenticar sem cookies)
-                    if (configData.mac && !freshUrl.includes('mac=')) {
-                        freshUrl += (freshUrl.includes('?') ? '&' : '?') + 'mac=' + encodeURIComponent(configData.mac);
-                    }
-
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
                 }
             }
@@ -600,18 +570,14 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         
         // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
-        // ✅ Relógio recuado 10s para o arranque ser perfeito
-        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now() - 10000;
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto)
+        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
         const currentSeq = Math.floor(elapsedSeconds / 60);
         const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
-
-        // Log para ver o link final
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) Link final: ${freshUrl.substring(0, 80)}...`);
 
         // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
         const m3u8 = `#EXTM3U
