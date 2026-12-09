@@ -649,16 +649,14 @@ async getStreams(type, id, configBase64, host) {
             streams.push({ 
                 name: '🟢 ' + name, 
                 url: finalUrl, 
-                title: '⚡ Directo TV (HLS)', 
-                behaviorHints: { notWebReady: true }, 
-                contentType: 'application/x-mpegURL' 
+                title: '⚡ Directo TV (HLS)' 
+                // ✅ Removemos o contentType e o notWebReady. O Tizen detesta campos extra no HLS.
             });
             directAdded = true;
         } else {
             // --- Lógica normal para Filmes e Séries (VOD) ---
             let auth = await engine.authenticate(config, config.proxy);
             if (auth) {
-                // ... (O resto do código que já tens para filmes e séries, com o createStreamLink)
                 const decodedCmd = decodeURIComponent(sId);
                 let realCmd = decodedCmd;
                 let sNum = null;
