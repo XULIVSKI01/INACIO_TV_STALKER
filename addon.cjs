@@ -639,18 +639,21 @@ async getStreams(type, id, configBase64, host) {
             directAdded = true;
         }
     } else {
-        try {
-            // ⚡ ATALHO PARA TV: Limpo, sem tags extra para o Tizen aceitar logo
-            if (type === 'tv' && config?.useDirect !== false) {
-                const decodedCmd = decodeURIComponent(sId);
-                const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
-                
-                streams.push({ 
-                    name: '🟢 ' + name, 
-                    url: finalUrl, 
-                    title: '⚡ Directo TV (HLS)'
-                });
-                directAdded = true;
+    try {
+        // ⚡ ATALHO PARA TV: Limpo, sem pedir link ao portal, vai direto para o HLS
+        if (type === 'tv' && config?.useDirect !== false) {
+            const decodedCmd = decodeURIComponent(sId);
+            const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
+            
+            streams.push({ 
+                name: '🟢 ' + name, 
+                url: finalUrl, 
+                title: '⚡ Directo TV (HLS)',
+                behaviorHints: { notWebReady: true },
+                contentType: 'application/x-mpegURL'
+            });
+            directAdded = true;
+        
             } else {
                 // --- Lógica VOD (Filmes e Séries) COM CACHE ---
                 let auth = await engine.authenticate(config, config.proxy);
