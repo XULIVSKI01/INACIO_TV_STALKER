@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS 60s TIZEN + CAÇA-REDIRECT) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -518,12 +518,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Apenas 10 segundos para forçar link novo a cada minuto)
+    // ✅ CACHE DO LINK (90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 10000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -533,7 +533,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
             if (auth) {
                 let url = null;
                 
-                // ✅ ATALHO PARA FENIXTV (Se já for URL, não procura no catálogo)
+                // Atalho: Se já for URL, não perde tempo
                 if (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://')) {
                     url = cleanCmd;
                 } else {
@@ -544,7 +544,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 }
                 
                 if (!url) {
-                    // Se falhar, procura no catálogo (my-i10)
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 30; p++) {
                         const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
@@ -557,12 +556,35 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                 
                 if (url) {
                     freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
+
+                    // ✅ CAÇA-REDIRECT (Para o Tit4nium)
+                    if (freshUrl.includes('tit4nium')) {
+                        try {
+                            const headRes = await axios.get(freshUrl, {
+                                headers: { ...auth.authData.headers, 'User-Agent': 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0)' },
+                                maxRedirects: 0,
+                                validateStatus: (status) => status >= 200 && status < 400,
+                                timeout: 5000
+                            });
+                            if (headRes.status >= 300 && headRes.status < 400 && headRes.headers.location) {
+                                let redirectUrl = headRes.headers.location;
+                                if (!redirectUrl.startsWith('http')) {
+                                    const u = new URL(freshUrl);
+                                    redirectUrl = new URL(redirectUrl, u.origin).toString();
+                                }
+                                console.log(`[HLS-SHIELD] ✅ Redirect do tit4nium apanhado!`);
+                                freshUrl = redirectUrl;
+                            }
+                        } catch(err) {}
+                    }
+
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
                 }
             }
@@ -576,7 +598,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
