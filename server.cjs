@@ -501,8 +501,92 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN + ENGINE) =====
+app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
+    const { config, listIdx } = req.params;
+    let { channelId } = req.params;
+    
+    if (channelId.endsWith('.m3u8')) {
+        channelId = channelId.replace('.m3u8', '');
+    }
 
-    // ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+    const lists = addon.parseConfig(config);
+    const configData = lists[listIdx];
+    if (!configData) return res.status(400).end();
+
+    const stalkerCmd = decodeURIComponent(channelId);
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    const cmdToUse = uuidMatch ? uuidMatch[1] : cleanCmd;
+
+    // ✅ CACHE DO LINK (90 segundos)
+    if (!global.hlsCache) global.hlsCache = {};
+    const now = Date.now();
+    let freshUrl = null;
+
+    if (global.hlsCache[cmdToUse] && (now - global.hlsCache[cmdToUse].timestamp < 90000)) {
+        freshUrl = global.hlsCache[cmdToUse].url;
+    }
+
+    if (!freshUrl) {
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                // ✅ USA O ENGINE: Ele testa as variantes corretas e devolve o link ssl-01 do tit4nium!
+                freshUrl = await engine.createStreamLink(auth, configData, cmdToUse, 'tv');
+                
+                if (freshUrl) {
+                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
+                        let base = configData.url.trim();
+                        if (base.endsWith('/c/')) base = base.slice(0, -3);
+                        if (base.endsWith('/')) base = base.slice(0, -1);
+                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    }
+                    global.hlsCache[cmdToUse] = { url: freshUrl, timestamp: now };
+                }
+            }
+        } catch(e) { 
+            console.log(`[HLS] Erro: ${e.message}`); 
+        }
+    }
+
+    if (!freshUrl) {
+        console.log(`[HLS] ❌ Falha ao obter link para ${cmdToUse}`);
+        return res.status(502).send("Sem link");
+    }
+
+    try {
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        
+        if (!global.hlsStartTime) global.hlsStartTime = {};
+        if (!global.hlsStartTime[cmdToUse]) global.hlsStartTime[cmdToUse] = Date.now();
+        
+        const elapsedMs = Date.now() - global.hlsStartTime[cmdToUse];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
+        
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[cmdToUse] + (currentSeq * 60000)).toISOString();
+
+        const m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:60
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:60.0,
+${freshUrl}`;
+        
+        res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) res.status(500).end();
+    }
+});
+
+/*    // ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -599,7 +683,7 @@ ${freshUrl}`;
     }
 });
             
-
+*/
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
