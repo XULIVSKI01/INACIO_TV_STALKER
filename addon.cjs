@@ -643,18 +643,16 @@ async getStreams(type, id, configBase64, host) {
         // ⚡ ATALHO PARA TV: Não pedimos o link ao portal aqui.
         // Enviamos logo o link .m3u8 para o Stremio e o nosso servidor /meta/ trata de ir buscar o link fresco!
         if (type === 'tv' && config?.useDirect !== false) {
-            const decodedCmd = decodeURIComponent(sId);
-            const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
-            
-            streams.push({ 
-                name: '🟢 ' + name, 
-                url: finalUrl, 
-                title: '⚡ Directo TV (HLS)', 
-                behaviorHints: { notWebReady: true }, 
-                contentType: 'application/x-mpegURL' 
-            });
-            directAdded = true;
-        } else {
+    const decodedCmd = decodeURIComponent(sId);
+    const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
+    
+    streams.push({ 
+        name: '🟢 ' + name, 
+        url: finalUrl, 
+        title: '⚡ Directo TV (HLS)' 
+    });
+    directAdded = true;
+} else {
             // --- Lógica normal para Filmes e Séries (VOD) ---
             let auth = await engine.authenticate(config, config.proxy);
             if (auth) {
