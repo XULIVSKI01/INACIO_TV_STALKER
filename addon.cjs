@@ -639,7 +639,21 @@ async getStreams(type, id, configBase64, host) {
             directAdded = true;
         }
     } else {
-        try {
+    try {
+        // ⚡ ATALHO PARA TV: Envia direto para o HLS (Zero Banda)
+        // Não pede link ao portal, não perde tempo, acaba com o loop do Tizen!
+        if (type === 'tv' && config?.useDirect !== false) {
+            const decodedCmd = decodeURIComponent(sId);
+            const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
+            
+            streams.push({ 
+                name: '🟢 ' + name, 
+                url: finalUrl, 
+                title: '⚡ Directo TV (HLS)'
+            });
+            directAdded = true;
+        } else {
+            // --- Lógica VOD (Filmes e Séries) ---
             let auth = await engine.authenticate(config, config.proxy);
             if (auth) {
                 const decodedCmd = decodeURIComponent(sId);
@@ -660,71 +674,52 @@ async getStreams(type, id, configBase64, host) {
 
                 if (!global.pendingLinkRequests) global.pendingLinkRequests = {};
 
-                // 1) Cache curta (5s) — absorve a rajada paralela do Stremio
                 const cachedLink = global.streamLinkCache && global.streamLinkCache[linkCacheKey];
                 if (cachedLink && Date.now() - cachedLink.ts < 5000) {
                     cmdUrl = cachedLink.url;
-                    console.log(`[LINK CACHE] Reutilizado para ${realCmd} (${Math.round((Date.now()-cachedLink.ts))}ms)`);
-                }
-                // 2) Se já há um create_link em curso para o mesmo canal → aguarda
-                else if (global.pendingLinkRequests[linkCacheKey]) {
-                    console.log(`[LINK PENDING] A aguardar pedido em curso para ${realCmd}`);
-                    try {
-                        cmdUrl = await global.pendingLinkRequests[linkCacheKey];
-                    } catch(e) { cmdUrl = null; }
-                }
-                // 3) Ninguém pediu ainda → cria agora
-                else {
-                    console.log(`[LINK] A criar link para ${realCmd}...`);
+                } else if (global.pendingLinkRequests[linkCacheKey]) {
+                    try { cmdUrl = await global.pendingLinkRequests[linkCacheKey]; } catch(e) { cmdUrl = null; }
+                } else {
                     const promise = (async () => {
                         let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
                         if (!url || url.trim() === "") {
-                            console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
                             const newAuth = await engine.authenticate(config, config.proxy);
                             if (newAuth) url = await engine.createStreamLink(newAuth, config, realCmd, type, sNum);
                         }
                         return url;
                     })();
                     global.pendingLinkRequests[linkCacheKey] = promise;
-                    try {
-                        cmdUrl = await promise;
-                    } finally {
-                        delete global.pendingLinkRequests[linkCacheKey];
-                    }
+                    try { cmdUrl = await promise; } finally { delete global.pendingLinkRequests[linkCacheKey]; }
+                    
                     if (cmdUrl && typeof cmdUrl === 'string' && cmdUrl.trim() !== '') {
-    if (!global.streamLinkCache) global.streamLinkCache = {};
-    global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
-    console.log(`[LINK] ✅ Link obtido para ${realCmd}`);
-}
-}
+                        if (!global.streamLinkCache) global.streamLinkCache = {};
+                        global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
+                    }
+                }
 
- if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
-    console.log(`[STREAMS] URL obtido: ${cmdUrl}`);
-    let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
-    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
-        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
-    }  
+                if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
+                    let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
+                    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
+                        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
+                    }  
 
-   if (cleanUrl.includes('://')) {
-    if (config?.useDirect !== false) {
-        const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
-        // TV → /meta/ (META-SHIELD trata dos pedidos duplos do Tizen)
-        // Filme/Série → URL directa do portal, sem tocar no servidor (zero banda)
-        const finalUrl = (type === 'tv')
-            ? `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(realCmd)}?type=${type}`
-            : cleanUrl;
-        streams.push({ name: '🟢 ' + name, url: finalUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
-        directAdded = true;
+                    if (cleanUrl.includes('://') && config?.useDirect !== false) {
+                        const titleStr = type === 'movie' ? '🎬 Directo Filme' : `🍿 Directo Série - ${name}`;
+                        streams.push({ 
+                            name: '🟢 ' + name, 
+                            url: cleanUrl, 
+                            title: titleStr, 
+                            behaviorHints: { notWebReady: false } 
+                        });
+                        directAdded = true;
+                    }
+                }
+            }
+        }
+    } catch(e) { 
+        console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
     }
 }
-  
-} else {
-    console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
-}
-            }
-        } catch(e) { 
-            console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
-        }
 
         if (!directAdded) {
             if (config?.useDirect !== false) {
