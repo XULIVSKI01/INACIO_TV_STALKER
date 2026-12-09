@@ -531,11 +531,18 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                let linkRes;
-                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                // ATALHO PARA FENIXTV: Se já for uma URL, não perde tempo a pedir create_link
+                let url = null;
+                if (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://')) {
+                    url = cleanCmd;
+                } else {
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                    let linkRes;
+                    try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                    url = extractUrlFix(linkRes.data?.js);
+                }
                 
-                let url = extractUrlFix(linkRes.data?.js);
+                // Se falhou o create_link, procura no catálogo (my-i10)
                 if (!url) {
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 30; p++) {
