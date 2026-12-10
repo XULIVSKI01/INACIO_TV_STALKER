@@ -523,7 +523,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 10000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
