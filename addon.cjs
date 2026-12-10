@@ -650,8 +650,8 @@ async getStreams(type, id, configBase64, host) {
                 name: '🟢 ' + name, 
                 url: finalUrl, 
                 title: '⚡ Directo TV (HLS)' 
-               // behaviorHints: { notWebReady: true }, 
-               // contentType: 'application/x-mpegURL' 
+                behaviorHints: { notWebReady: true }, 
+                contentType: 'application/x-mpegURL' 
             });
             directAdded = true;
         } else {
