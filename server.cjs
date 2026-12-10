@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS 45s + FORMAT TS) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,16 +519,15 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (90 segundos)
+    // ✅ CACHE DE 45 SEGUNDOS
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
-    // ✅ A TUA FUNÇÃO GETFRESHURL (Perfeita para o Tit4nium e My-i10)
     const getFreshUrl = async () => {
         if (freshUrl) return freshUrl;
 
@@ -546,6 +545,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         url = url.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
+
+                    // ✅ A LINHA QUE FALTAVA (O addon.cjs original tinha isto e tu não deste conta)
+                    if (!url.includes('.ts') && !url.includes('.m3u8') && !url.includes('.mp4')) {
+                        url += (url.includes('?') ? '&' : '?') + 'format=ts';
+                    }
+
                     global.hlsCache[uuid] = { url: url, timestamp: now };
                     return url;
                 }
@@ -563,26 +568,28 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO (Mantém o my-i10 estável)
+        // ✅ RELÓGIO MATEMÁTICO
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+        // ✅ BLOCOS DE 45 SEGUNDOS (Força a TV a pedir o próximo antes dos 120s)
+        const currentSeq = Math.floor(elapsedSeconds / 45);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
 
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 15)}...`);
+        // ✅ LOG CORRIGIDO: Agora mostra o link que a TV vai receber, e não o "uuid"
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) Link enviado: ${finalUrl.substring(0, 80)}...`);
 
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
+#EXT-X-TARGETDURATION:45
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:60.0,
+#EXTINF:45.0,
 ${finalUrl}`;
         
         res.send(m3u8);
