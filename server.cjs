@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 45s + FORMAT TS) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,40 +519,52 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 45 SEGUNDOS
+    // ✅ CACHE DO LINK (90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
     const getFreshUrl = async () => {
-        if (freshUrl) return freshUrl;
-
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                let linkRes;
+                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                
                 let url = extractUrlFix(linkRes.data?.js);
+                if (!url) {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+                    for (let p = 1; p <= 30; p++) {
+                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                        const r = await axios.get(`${auth.api}${q}`, opts);
+                        const items = r.data?.js?.data || r.data?.js || [];
+                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                        if (found && found.cmd) { url = found.cmd; break; }
+                    }
+                }
                 
                 if (url) {
-                    if (url.includes('localhost') || url.includes('127.0.0.1')) {
+                    let cleanUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    
+                    if (cleanUrl.includes('localhost') || cleanUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
                         if (base.endsWith('/')) base = base.slice(0, -1);
-                        url = url.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                        cleanUrl = cleanUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
 
-                    // ✅ A LINHA QUE FALTAVA (O addon.cjs original tinha isto e tu não deste conta)
-                    if (!url.includes('.ts') && !url.includes('.m3u8') && !url.includes('.mp4')) {
-                        url += (url.includes('?') ? '&' : '?') + 'format=ts';
+                    // ✅ ADICIONA O FORMAT=TS (Copia do teu addon.cjs original)
+                    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
+                        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
                     }
-
-                    global.hlsCache[uuid] = { url: url, timestamp: now };
-                    return url;
+                    
+                    global.hlsCache[uuid] = { url: cleanUrl, timestamp: now };
+                    return cleanUrl;
                 }
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
@@ -568,28 +580,24 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ BLOCOS DE 45 SEGUNDOS (Força a TV a pedir o próximo antes dos 120s)
-        const currentSeq = Math.floor(elapsedSeconds / 45);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
+        // ✅ BLOCOS DE 60 SEGUNDOS (Força a TV a pedir o novo antes dos 120s)
+        const currentSeq = Math.floor(elapsedSeconds / 60);
 
-        // ✅ LOG CORRIGIDO: Agora mostra o link que a TV vai receber, e não o "uuid"
         console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) Link enviado: ${finalUrl.substring(0, 80)}...`);
 
+        // ✅ CÓDIGO ORIGINAL (Sem DISCONTINUITY e sem PROGRAM-DATE-TIME)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:45
+#EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
-#EXT-X-PROGRAM-DATE-TIME:${programTime}
-#EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:45.0,
+#EXTINF:60.0,
 ${finalUrl}`;
         
         res.send(m3u8);
