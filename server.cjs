@@ -500,6 +500,104 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
+
+// ===== METADATA SHIELD (HLS 15s ANTI-CONGELAMENTO TIZEN) =====
+app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
+    const { config, listIdx } = req.params;
+    let { channelId } = req.params;
+    
+    if (channelId.endsWith('.m3u8')) {
+        channelId = channelId.replace('.m3u8', '');
+    }
+
+    const lists = addon.parseConfig(config);
+    const configData = lists[listIdx];
+    if (!configData) return res.status(400).end();
+
+    const stalkerCmd = decodeURIComponent(channelId);
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+
+    // ✅ CACHE DE 10 SEGUNDOS
+    if (!global.hlsCache) global.hlsCache = {};
+    const now = Date.now();
+    let freshUrl = null;
+
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 10000)) {
+        freshUrl = global.hlsCache[uuid].url;
+    }
+
+    if (!freshUrl) {
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                let linkRes;
+                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                
+                let url = extractUrlFix(linkRes.data?.js);
+                if (!url) {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+                    for (let p = 1; p <= 30; p++) {
+                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                        const r = await axios.get(`${auth.api}${q}`, opts);
+                        const items = r.data?.js?.data || r.data?.js || [];
+                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                        if (found && found.cmd) { url = found.cmd; break; }
+                    }
+                }
+                
+                if (url) {
+                    freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
+                        let base = configData.url.trim();
+                        if (base.endsWith('/c/')) base = base.slice(0, -3);
+                        if (base.endsWith('/')) base = base.slice(0, -1);
+                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    }
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                }
+            }
+        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
+    }
+
+    if (!freshUrl) return res.status(502).send("Sem link");
+
+    try {
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        
+        // ✅ RELÓGIO MATEMÁTICO (Avança 15 segundos por cada pedaço)
+        if (!global.hlsStartTime) global.hlsStartTime = {};
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+        
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
+        
+        // ✅ SEGMENTOS DE 15 SEGUNDOS (Obriga o Tizen a renovar 8 vezes antes dos 120s)
+        const currentSeq = Math.floor(elapsedSeconds / 15);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 15000)).toISOString();
+
+        // ✅ DISCONTINUITY (Diz ao Tizen para limpar o buffer antigo e usar o novo link sem saltar no tempo)
+        const m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:15
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-DISCONTINUITY
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
+#EXTINF:15.0,
+${freshUrl}`;
+        
+        res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) res.status(500).end();
+    }
+});
+
+/*
 // ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
@@ -596,6 +694,7 @@ ${freshUrl}`;
         if (!res.headersSent) res.status(500).end();
     }
 });
+*/
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
