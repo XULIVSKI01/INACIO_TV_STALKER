@@ -649,7 +649,7 @@ async getStreams(type, id, configBase64, host) {
             streams.push({ 
                 name: '🟢 ' + name, 
                 url: finalUrl, 
-                title: '⚡ Directo TV (HLS)' 
+                title: '⚡ Directo TV (HLS)', 
                 behaviorHints: { notWebReady: true }, 
                 contentType: 'application/x-mpegURL' 
             });
