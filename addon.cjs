@@ -732,7 +732,7 @@ async getStreams(type, id, configBase64, host) {
     } catch(e) { 
         console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
       }
-    }
+    
 
         if (!directAdded) {
             if (config?.useDirect !== false) {
