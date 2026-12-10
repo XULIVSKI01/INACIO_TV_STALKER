@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 15s ANTI-CONGELAMENTO TIZEN) =====
+// ===== METADATA SHIELD (HLS 45s TIZEN - SEM EVENT) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,12 +519,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 10 SEGUNDOS
+    // ✅ CACHE DE 45 SEGUNDOS (Sincronizado com o bloco)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 10000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -569,25 +569,24 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO (Avança 15 segundos por cada pedaço)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ SEGMENTOS DE 15 SEGUNDOS (Obriga o Tizen a renovar 8 vezes antes dos 120s)
-        const currentSeq = Math.floor(elapsedSeconds / 15);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 15000)).toISOString();
+        const currentSeq = Math.floor(elapsedSeconds / 45);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
 
-        // ✅ DISCONTINUITY (Diz ao Tizen para limpar o buffer antigo e usar o novo link sem saltar no tempo)
+        // ✅ SEM PLAYLIST-TYPE:EVENT (O Tizen é forçado a recarregar a lista)
+        // ✅ COM DISCONTINUITY (O Tizen limpa o buffer velho sem saltar no tempo)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:15
+#EXT-X-TARGETDURATION:45
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
-#EXTINF:15.0,
+#EXTINF:45.0,
 ${freshUrl}`;
         
         res.send(m3u8);
