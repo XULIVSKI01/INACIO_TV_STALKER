@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 45s TIZEN - SEM EVENT) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,12 +519,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 45 SEGUNDOS (Sincronizado com o bloco)
+    // ✅ CACHE DE 40 SEGUNDOS (Dá margem para o link do tit4nium ser fresco aos 60s)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 40000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -569,24 +569,25 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
+        // ✅ RELÓGIO MATEMÁTICO (60 SEGUNDOS)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        const currentSeq = Math.floor(elapsedSeconds / 45);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 45000)).toISOString();
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-        // ✅ SEM PLAYLIST-TYPE:EVENT (O Tizen é forçado a recarregar a lista)
-        // ✅ COM DISCONTINUITY (O Tizen limpa o buffer velho sem saltar no tempo)
+        // ✅ EVENT + PROGRAM-DATE-TIME (Sem DISCONTINUITY, para não congelar)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:45
+#EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-DISCONTINUITY
+#EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
-#EXTINF:45.0,
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:60.0,
 ${freshUrl}`;
         
         res.send(m3u8);
