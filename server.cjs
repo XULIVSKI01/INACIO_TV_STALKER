@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 60s TIZEN + ENGINE) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -517,53 +517,63 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const cmdToUse = uuidMatch ? uuidMatch[1] : cleanCmd;
+    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 45 SEGUNDOS (Dá margem para o link não morrer)
+    // ✅ CACHE DO LINK (90 segundos)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[cmdToUse] && (now - global.hlsCache[cmdToUse].timestamp < 45000)) {
-        freshUrl = global.hlsCache[cmdToUse].url;
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+        freshUrl = global.hlsCache[uuid].url;
     }
 
-    if (!freshUrl) {
+    // ✅ A TUA FUNÇÃO GETFRESHURL (Perfeita para o Tit4nium e My-i10)
+    const getFreshUrl = async () => {
+        if (freshUrl) return freshUrl;
+
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // ✅ USA O ENGINE: Ele testa as variantes, apanha o ssl-01 do tit4nium e o my-i10
-                freshUrl = await engine.createStreamLink(auth, configData, cmdToUse, 'tv');
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                let url = extractUrlFix(linkRes.data?.js);
                 
-                if (freshUrl) {
-                    // Corrige o localhost se o engine não o tiver feito
-                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
+                if (url) {
+                    if (url.includes('localhost') || url.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
                         if (base.endsWith('/')) base = base.slice(0, -1);
-                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                        url = url.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-                    global.hlsCache[cmdToUse] = { url: freshUrl, timestamp: now };
+                    global.hlsCache[uuid] = { url: url, timestamp: now };
+                    return url;
                 }
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
-    }
-
-    if (!freshUrl) return res.status(502).send("Sem link");
+        
+        return cleanCmd.startsWith('http') ? cleanCmd : null;
+    };
 
     try {
+        const finalUrl = await getFreshUrl();
+        if (!finalUrl) return res.status(502).send("Sem link");
+
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
+        // ✅ RELÓGIO MATEMÁTICO (Mantém o my-i10 estável)
         if (!global.hlsStartTime) global.hlsStartTime = {};
-        if (!global.hlsStartTime[cmdToUse]) global.hlsStartTime[cmdToUse] = Date.now();
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
-        const elapsedMs = Date.now() - global.hlsStartTime[cmdToUse];
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
         const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[cmdToUse] + (currentSeq * 60000)).toISOString();
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) gerado para ${uuid.substring(0, 15)}...`);
 
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
@@ -573,7 +583,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXTINF:60.0,
-${freshUrl}`;
+${finalUrl}`;
         
         res.send(m3u8);
     } catch(e) {
