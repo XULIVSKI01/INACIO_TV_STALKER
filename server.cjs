@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS 60s TIZEN + ENGINE) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -517,46 +517,33 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+    const cmdToUse = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 40 SEGUNDOS (Dá margem para o link do tit4nium ser fresco aos 60s)
+    // ✅ CACHE DE 45 SEGUNDOS (Dá margem para o link não morrer)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 40000)) {
-        freshUrl = global.hlsCache[uuid].url;
+    if (global.hlsCache[cmdToUse] && (now - global.hlsCache[cmdToUse].timestamp < 45000)) {
+        freshUrl = global.hlsCache[cmdToUse].url;
     }
 
     if (!freshUrl) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                let linkRes;
-                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                // ✅ USA O ENGINE: Ele testa as variantes, apanha o ssl-01 do tit4nium e o my-i10
+                freshUrl = await engine.createStreamLink(auth, configData, cmdToUse, 'tv');
                 
-                let url = extractUrlFix(linkRes.data?.js);
-                if (!url) {
-                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-                    for (let p = 1; p <= 30; p++) {
-                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                        const r = await axios.get(`${auth.api}${q}`, opts);
-                        const items = r.data?.js?.data || r.data?.js || [];
-                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-                        if (found && found.cmd) { url = found.cmd; break; }
-                    }
-                }
-                
-                if (url) {
-                    freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                if (freshUrl) {
+                    // Corrige o localhost se o engine não o tiver feito
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
                         let base = configData.url.trim();
                         if (base.endsWith('/c/')) base = base.slice(0, -3);
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                    global.hlsCache[cmdToUse] = { url: freshUrl, timestamp: now };
                 }
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
@@ -569,17 +556,15 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO (60 SEGUNDOS)
         if (!global.hlsStartTime) global.hlsStartTime = {};
-        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+        if (!global.hlsStartTime[cmdToUse]) global.hlsStartTime[cmdToUse] = Date.now();
         
-        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedMs = Date.now() - global.hlsStartTime[cmdToUse];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
         const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+        const programTime = new Date(global.hlsStartTime[cmdToUse] + (currentSeq * 60000)).toISOString();
 
-        // ✅ EVENT + PROGRAM-DATE-TIME (Sem DISCONTINUITY, para não congelar)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:60
