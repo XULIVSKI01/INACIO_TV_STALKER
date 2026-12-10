@@ -500,8 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS 60s + PROMISE LOCK ANTI-LOOP) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,63 +518,79 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (90 segundos para não bloquear o portal)
+    // ✅ CACHE E PROMISE LOCK
     if (!global.hlsCache) global.hlsCache = {};
+    if (!global.hlsPending) global.hlsPending = {};
+    
     const now = Date.now();
     let freshUrl = null;
 
+    // 1. Tenta ver se já está na cache (guarda durante 90 segundos)
     if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
-    const getFreshUrl = async () => {
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                let linkRes;
-                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
-                
-                let url = extractUrlFix(linkRes.data?.js);
-                if (!url) {
-                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-                    for (let p = 1; p <= 30; p++) {
-                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                        const r = await axios.get(`${auth.api}${q}`, opts);
-                        const items = r.data?.js?.data || r.data?.js || [];
-                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-                        if (found && found.cmd) { url = found.cmd; break; }
+    // 2. Se não estiver na cache, usa o bloqueio de concorrência
+    if (!freshUrl) {
+        if (global.hlsPending[uuid]) {
+            // Se já há um pedido em curso, espera por ele em vez de pedir outro ao portal!
+            try { freshUrl = await global.hlsPending[uuid]; } catch(e) {}
+        } else {
+            // É o primeiro pedido: cria a promessa, bloqueia os outros e vai ao portal
+            const promise = (async () => {
+                try {
+                    const auth = await engine.authenticate(configData, configData.proxy);
+                    if (auth) {
+                        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                        let linkRes;
+                        try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                        
+                        let url = extractUrlFix(linkRes.data?.js);
+                        if (!url) {
+                            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+                            for (let p = 1; p <= 30; p++) {
+                                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                                const r = await axios.get(`${auth.api}${q}`, opts);
+                                const items = r.data?.js?.data || r.data?.js || [];
+                                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                                if (found && found.cmd) { url = found.cmd; break; }
+                            }
+                        }
+                        
+                        if (url) {
+                            let cleanUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                            if (cleanUrl.includes('localhost') || cleanUrl.includes('127.0.0.1')) {
+                                let base = configData.url.trim();
+                                if (base.endsWith('/c/')) base = base.slice(0, -3);
+                                if (base.endsWith('/')) base = base.slice(0, -1);
+                                cleanUrl = cleanUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                            }
+                            if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
+                                cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
+                            }
+                            return cleanUrl;
+                        }
                     }
-                }
-                
-                if (url) {
-                    let cleanUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                    
-                    if (cleanUrl.includes('localhost') || cleanUrl.includes('127.0.0.1')) {
-                        let base = configData.url.trim();
-                        if (base.endsWith('/c/')) base = base.slice(0, -3);
-                        if (base.endsWith('/')) base = base.slice(0, -1);
-                        cleanUrl = cleanUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-                    }
+                } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
+                return null;
+            })();
 
-                    // ✅ ADICIONA O FORMAT=TS (Copia do teu addon.cjs original)
-                    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
-                        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
-                    }
-                    
-                    global.hlsCache[uuid] = { url: cleanUrl, timestamp: now };
-                    return cleanUrl;
+            global.hlsPending[uuid] = promise;
+            try {
+                freshUrl = await promise;
+                if (freshUrl) {
+                    // Guarda na cache para os próximos pedidos
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: Date.now() };
                 }
+            } finally {
+                delete global.hlsPending[uuid];
             }
-        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
-        
-        return cleanCmd.startsWith('http') ? cleanCmd : null;
-    };
+        }
+    }
+
+    if (!freshUrl) return res.status(502).send("Sem link");
 
     try {
-        const finalUrl = await getFreshUrl();
-        if (!finalUrl) return res.status(502).send("Sem link");
-
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
@@ -586,19 +601,18 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ BLOCOS DE 60 SEGUNDOS (Força a TV a pedir o novo antes dos 120s)
+        // ✅ BLOCOS DE 60 SEGUNDOS
         const currentSeq = Math.floor(elapsedSeconds / 60);
 
-        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) Link enviado: ${finalUrl.substring(0, 80)}...`);
+        console.log(`[HLS-SHIELD] ✅ M3U8 (Seq: ${currentSeq}) Link enviado: ${freshUrl.substring(0, 50)}...`);
 
-        // ✅ CÓDIGO ORIGINAL (Sem DISCONTINUITY e sem PROGRAM-DATE-TIME)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXTINF:60.0,
-${finalUrl}`;
+${freshUrl}`;
         
         res.send(m3u8);
     } catch(e) {
