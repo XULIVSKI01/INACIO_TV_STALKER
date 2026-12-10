@@ -500,115 +500,9 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS 100s TIZEN) =====
-app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
-    const { config, listIdx } = req.params;
-    let { channelId } = req.params;
-    
-    if (channelId.endsWith('.m3u8')) {
-        channelId = channelId.replace('.m3u8', '');
-    }
 
-    const lists = addon.parseConfig(config);
-    const configData = lists[listIdx];
-    if (!configData) return res.status(400).end();
 
-    const stalkerCmd = decodeURIComponent(channelId);
-    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE E PROMISE LOCK
-    if (!global.hlsCache) global.hlsCache = {};
-    if (!global.hlsPending) global.hlsPending = {};
-    
-    const now = Date.now();
-    let freshUrl = null;
-
-    // 1. Tenta ver se já está na cache (guarda durante 90 segundos)
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
-        freshUrl = global.hlsCache[uuid].url;
-    }
-
-    // 2. Se não estiver na cache, usa o bloqueio de concorrência
-    if (!freshUrl) {
-        if (global.hlsPending[uuid]) {
-            try { freshUrl = await global.hlsPending[uuid]; } catch(e) {}
-        } else {
-            const promise = (async () => {
-                try {
-                    const auth = await engine.authenticate(configData, configData.proxy);
-                    if (auth) {
-                        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                        let linkRes;
-                        try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
-                        
-                        let url = extractUrlFix(linkRes.data?.js);
-                        if (!url) {
-                            const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-                            for (let p = 1; p <= 30; p++) {
-                                const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                                const r = await axios.get(`${auth.api}${q}`, opts);
-                                const items = r.data?.js?.data || r.data?.js || [];
-                                const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-                                if (found && found.cmd) { url = found.cmd; break; }
-                            }
-                        }
-                        
-                        if (url) {
-                            let cleanUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                            if (cleanUrl.includes('localhost') || cleanUrl.includes('127.0.0.1')) {
-                                let base = configData.url.trim();
-                                if (base.endsWith('/c/')) base = base.slice(0, -3);
-                                if (base.endsWith('/')) base = base.slice(0, -1);
-                                cleanUrl = cleanUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-                            }
-                            // ✅ REMOVIDO O FORMAT=TS (O Tizen lê o ssl-01 diretamente)
-                            return cleanUrl;
-                        }
-                    }
-                } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
-                return null;
-            })();
-
-            global.hlsPending[uuid] = promise;
-            try {
-                freshUrl = await promise;
-                if (freshUrl) {
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: Date.now() };
-                }
-            } finally {
-                delete global.hlsPending[uuid];
-            }
-        }
-    }
-
-    if (!freshUrl) return res.status(502).send("Sem link");
-
-    try {
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        
-        // ✅ 100 SEGUNDOS (A TV pede o novo aos 100s, o portal só morre aos 120s)
-        console.log(`[HLS-SHIELD] ✅ M3U8 (100s) Link enviado: ${freshUrl.substring(0, 50)}...`);
-
-        // ✅ EXATAMENTE A ESTRUTURA QUE FUNCIONA NO TIZEN (Sem EVENT e sem DISCONTINUITY)
-        const m3u8 = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:100
-#EXT-X-MEDIA-SEQUENCE:0
-#EXTINF:100.0,
-${freshUrl}`;
-        
-        res.send(m3u8);
-    } catch(e) {
-        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
-        if (!res.headersSent) res.status(500).end();
-    }
-});
-
-/*
 // ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
@@ -705,7 +599,6 @@ ${freshUrl}`;
         if (!res.headersSent) res.status(500).end();
     }
 });
-*/
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
