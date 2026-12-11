@@ -639,103 +639,94 @@ async getStreams(type, id, configBase64, host) {
             directAdded = true;
         }
     } else {
-    try {
-        // ⚡ ATALHO PARA TV: Não pedimos o link ao portal aqui.
-        // Enviamos logo o link .m3u8 para o Stremio e o nosso servidor /meta/ trata de ir buscar o link fresco!
-        if (type === 'tv' && config?.useDirect !== false) {
-    const decodedCmd = decodeURIComponent(sId);
-    
-    // ✅ CODIFICA EM BASE64 (Esconde o http:// e o localhost do Stremio da TV)
-    const safeCmd = Buffer.from(decodedCmd).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${safeCmd}.m3u8`;
-    
-    streams.push({ 
-        name: '🟢 ' + name, 
-        url: finalUrl, 
-        title: '⚡ Directo TV (HLS)',
-        behaviorHints: { notWebReady: true }, 
-        contentType: 'application/x-mpegURL' 
-    });
-    directAdded = true;
-}
-        } else {
-            // --- Lógica normal para Filmes e Séries (VOD) ---
-            let auth = await engine.authenticate(config, config.proxy);
-            if (auth) {
+        try {
+            // ⚡ ATALHO PARA TV: Enviamos o link em Base64 para esconder o "localhost" e o "http" do Tizen
+            if (type === 'tv' && config?.useDirect !== false) {
                 const decodedCmd = decodeURIComponent(sId);
-                let realCmd = decodedCmd;
-                let sNum = null;
-                if (decodedCmd.includes('|||')) {
-                    let partsCmd = decodedCmd.split('|||');
-                    realCmd = partsCmd[0];
-                    sNum = partsCmd[1];
-                } else if (decodedCmd.includes('|')) {
-                    let partsCmd = decodedCmd.split('|');
-                    realCmd = partsCmd[0];
-                    sNum = partsCmd[1];
-                }
+                const safeCmd = Buffer.from(decodedCmd).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${safeCmd}.m3u8`;
+                
+                streams.push({ 
+                    name: '🟢 ' + name, 
+                    url: finalUrl, 
+                    title: '⚡ Directo TV (HLS)',
+                    behaviorHints: { notWebReady: true }, 
+                    contentType: 'application/x-mpegURL' 
+                });
+                directAdded = true;
+            } else {
+                // --- Lógica normal para Filmes e Séries (VOD) ---
+                let auth = await engine.authenticate(config, config.proxy);
+                if (auth) {
+                    const decodedCmd = decodeURIComponent(sId);
+                    let realCmd = decodedCmd;
+                    let sNum = null;
+                    if (decodedCmd.includes('|||')) {
+                        let partsCmd = decodedCmd.split('|||');
+                        realCmd = partsCmd[0];
+                        sNum = partsCmd[1];
+                    } else if (decodedCmd.includes('|')) {
+                        let partsCmd = decodedCmd.split('|');
+                        realCmd = partsCmd[0];
+                        sNum = partsCmd[1];
+                    }
 
-                let cleanCmd = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                let uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-                let cmdToUse = uuidMatch ? uuidMatch[1] : cleanCmd;
+                    let cleanCmd = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    let uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+                    let cmdToUse = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-                const linkCacheKey = `${config.url}_${config.mac || ''}_${type}_${realCmd}_${sNum || ''}`;
-                let cmdUrl = null;
+                    const linkCacheKey = `${config.url}_${config.mac || ''}_${type}_${realCmd}_${sNum || ''}`;
+                    let cmdUrl = null;
 
-                if (!global.pendingLinkRequests) global.pendingLinkRequests = {};
+                    if (!global.pendingLinkRequests) global.pendingLinkRequests = {};
 
-                const cachedLink = global.streamLinkCache && global.streamLinkCache[linkCacheKey];
-                if (cachedLink && Date.now() - cachedLink.ts < 5000) {
-                    cmdUrl = cachedLink.url;
-                    console.log(`[LINK CACHE] Reutilizado para ${realCmd}`);
-                } else if (global.pendingLinkRequests[linkCacheKey]) {
-                    console.log(`[LINK PENDING] A aguardar pedido em curso para ${realCmd}`);
-                    try { cmdUrl = await global.pendingLinkRequests[linkCacheKey]; } catch(e) { cmdUrl = null; }
-                } else {
-                    console.log(`[LINK] A criar link para ${realCmd}...`);
-                    const promise = (async () => {
-                        let url = await engine.createStreamLink(auth, config, cmdToUse, type, sNum);
-                        if (!url || url.trim() === "") {
-                            console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
-                            const newAuth = await engine.authenticate(config, config.proxy);
-                            if (newAuth) url = await engine.createStreamLink(newAuth, config, cmdToUse, type, sNum);
+                    const cachedLink = global.streamLinkCache && global.streamLinkCache[linkCacheKey];
+                    if (cachedLink && Date.now() - cachedLink.ts < 5000) {
+                        cmdUrl = cachedLink.url;
+                    } else if (global.pendingLinkRequests[linkCacheKey]) {
+                        try { cmdUrl = await global.pendingLinkRequests[linkCacheKey]; } catch(e) { cmdUrl = null; }
+                    } else {
+                        const promise = (async () => {
+                            let url = await engine.createStreamLink(auth, config, cmdToUse, type, sNum);
+                            if (!url || url.trim() === "") {
+                                const newAuth = await engine.authenticate(config, config.proxy);
+                                if (newAuth) url = await engine.createStreamLink(newAuth, config, cmdToUse, type, sNum);
+                            }
+                            return url;
+                        })();
+                        global.pendingLinkRequests[linkCacheKey] = promise;
+                        try { cmdUrl = await promise; } finally { delete global.pendingLinkRequests[linkCacheKey]; }
+                        
+                        if (cmdUrl && typeof cmdUrl === 'string' && cmdUrl.trim() !== '') {
+                            if (!global.streamLinkCache) global.streamLinkCache = {};
+                            global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
                         }
-                        return url;
-                    })();
-                    global.pendingLinkRequests[linkCacheKey] = promise;
-                    try { cmdUrl = await promise; } finally { delete global.pendingLinkRequests[linkCacheKey]; }
-                    
-                    if (cmdUrl && typeof cmdUrl === 'string' && cmdUrl.trim() !== '') {
-                        if (!global.streamLinkCache) global.streamLinkCache = {};
-                        global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
-                        console.log(`[LINK] ✅ Link obtido para ${realCmd}`);
                     }
-                }
 
-                if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
-                    let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
-                    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
-                        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
-                    }  
+                    if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
+                        let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
+                        if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
+                            cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
+                        }  
 
-                    if (cleanUrl.includes('://') && config?.useDirect !== false) {
-                        const titleStr = type === 'movie' ? '🎬 Directo Filme' : `🍿 Directo Série - ${name}`;
-                        streams.push({ 
-                            name: '🟢 ' + name, 
-                            url: cleanUrl, 
-                            title: titleStr, 
-                            behaviorHints: { notWebReady: false } 
-                        });
-                        directAdded = true;
+                        if (cleanUrl.includes('://') && config?.useDirect !== false) {
+                            const titleStr = type === 'movie' ? '🎬 Directo Filme' : `🍿 Directo Série - ${name}`;
+                            streams.push({ 
+                                name: '🟢 ' + name, 
+                                url: cleanUrl, 
+                                title: titleStr, 
+                                behaviorHints: { notWebReady: false } 
+                            });
+                            directAdded = true;
+                        }
+                    } else {
+                        console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
                     }
-                } else {
-                    console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
                 }
             }
+        } catch(e) { 
+            console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
         }
-    } catch(e) { 
-        console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
-      }
     }
 
     const useProxy = config?.useProxy !== false;
@@ -746,7 +737,7 @@ async getStreams(type, id, configBase64, host) {
         streams.push({ name: '🟢 ' + name, url: pUrl, title: proxyTitle, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
     }
     return { streams };
-    }
+  }
 };
 
 module.exports = addon;
