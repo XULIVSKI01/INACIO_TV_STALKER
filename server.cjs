@@ -569,7 +569,7 @@ function updateMasterCheckbox(groupId) {
 
 
 
-// ===== METADATA SHIELD (HLS 15s TIZEN + WATCHDOG) =====
+// ===== METADATA SHIELD (HLS SEGMENTADO TIZEN + WATCHDOG) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -587,14 +587,13 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 45 SEGUNDOS (A TV pede a cada 15s, mas o portal só é incomodado a cada 45s)
+    // ✅ CACHE DE 115 SEGUNDOS (Mantém o link vivo até quase ao limite do portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 115000)) {
         freshUrl = global.hlsCache[uuid].url;
-        // ✅ MANTÉM O TEU WATCHDOG ATIVO (Excelente ideia!)
         if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
     }
 
@@ -627,7 +626,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now, auth };
-                    // ✅ INICIA O WATCHDOG
                     startWatchdog(configData, auth);
                 }
             }
@@ -641,22 +639,20 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        if (!global.hlsStartTime) global.hlsStartTime = {};
-        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
-        
-        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
-        const elapsedSeconds = Math.floor(elapsedMs / 1000);
-        
-        // ✅ SEGMENTOS DE 15 SEGUNDOS (Dá margem para o tit4nium)
-        const currentSeq = Math.floor(elapsedSeconds / 15);
+        // ✅ FALSOS SEGMENTOS (12 blocos de 10s = 2 minutos de vídeo)
+        // Engana o player da TV para ele gerir o buffer e não reiniciar o stream
+        let segmentos = "";
+        for (let i = 0; i < 12; i++) {
+            segmentos += `#EXTINF:10.0,\n${freshUrl}\n`;
+        }
 
-        // ✅ HLS LIMPO (Sem EVENT, sem DISCONTINUITY)
+        // ✅ LIVE PLAYLIST (O Tizen vai ler os pedaços e renovar quando chegar ao fim)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:15
-#EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXTINF:15.0,
-${freshUrl}`;
+#EXT-X-TARGETDURATION:10
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-PLAYLIST-TYPE:EVENT
+${segmentos}`;
         
         res.send(m3u8);
     } catch(e) {
