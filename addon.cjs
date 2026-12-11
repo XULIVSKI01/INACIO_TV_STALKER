@@ -644,7 +644,7 @@ async getStreams(type, id, configBase64, host) {
         // Enviamos logo o link .m3u8 para o Stremio e o nosso servidor /meta/ trata de ir buscar o link fresco!
         if (type === 'tv' && config?.useDirect !== false) {
             const decodedCmd = decodeURIComponent(sId);
-            const finalUrl = `https://\( {host}/meta/ \){encodeURIComponent(configBase64)}/\( {lIdx}/ \){encodeURIComponent(decodedCmd)}.m3u8?sid=${sid}`;
+            const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
             
             streams.push({ 
                 name: '🟢 ' + name, 
