@@ -39,6 +39,56 @@ function extractUrlFix(jsData) {
     }
 }
 
+function applyNewToken(auth, newToken) {
+    if (!newToken || newToken === auth.token) return;
+    auth.token = newToken;
+    const h = auth.authData && auth.authData.headers;
+    if (!h) return;
+    h.Authorization = `Bearer ${newToken}`;
+    if (h.Cookie) {
+        h.Cookie = h.Cookie
+            .replace(/token=[^;]+/, `token=${newToken}`)
+            .replace(/access_token=[^;]+/, `access_token=${newToken}`);
+    }
+}
+
+async function pingWatchdog(configData, auth, init) {
+    const url = `\( {auth.api}type=watchdog&action=get_events&cur_play_type=1&event_active_id=0&init= \){init ? 1 : 0}&sn=\( {encodeURIComponent(auth.authData.sn)}&token= \){auth.token}&JsHttpRequest=1-0`;
+    const res = await axios.get(url, engine.getAxiosOpts(configData, {
+        headers: auth.authData.headers,
+        timeout: 5000
+    }));
+    applyNewToken(auth, res.data?.js?.token);
+}
+
+const watchdogs = new Map();
+function startWatchdog(configData, auth) {
+    const key = `\( {configData.url}| \){configData.mac || ""}`;
+    let st = watchdogs.get(key);
+    if (st) {
+        st.auth = auth;
+        st.last = Date.now();
+        return;
+    }
+    st = { auth, last: Date.now() };
+    const tick = async (init) => {
+        if (Date.now() - st.last > 3 * 60 * 60 * 1000) {
+            clearInterval(st.timer);
+            watchdogs.delete(key);
+            return;
+        }
+        try {
+            await pingWatchdog(configData, st.auth, init);
+            console.log(`[WATCHDOG] ok ${configData.name || configData.url}`);
+        } catch (e) {
+            console.warn(`[WATCHDOG] ${e.message}`);
+        }
+    };
+    tick(true);
+    st.timer = setInterval(() => tick(false), 30 * 1000);
+    watchdogs.set(key, st);
+}
+
 // ============================================================
 // KEEP-ALIVE: mantém a sessão do portal viva (como um MAG real)
 // ============================================================
@@ -526,8 +576,9 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 10000)) {
-        freshUrl = global.hlsCache[uuid].url;
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 3 * 60 * 1000)) {
+    freshUrl = global.hlsCache[uuid].url;
+    if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
     }
 
     if (!freshUrl) {
@@ -558,7 +609,8 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now, auth };
+                    startWatchdog(configData, auth);
                 }
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
@@ -583,14 +635,13 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
         // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
-        const m3u8 = `#EXTM3U
+        // Mesmo URL durante toda a reprodução. AVPlay da Samsung
+// fecha o socket em cada EXTINF e não recupera se o seguinte falhar.
+const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
-#EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-PLAYLIST-TYPE:EVENT
-#EXT-X-PROGRAM-DATE-TIME:${programTime}
-#EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:60.0,
+#EXT-X-TARGETDURATION:86400
+#EXT-X-MEDIA-SEQUENCE:0
+#EXTINF:86400.0,
 ${freshUrl}`;
         
         res.send(m3u8);
