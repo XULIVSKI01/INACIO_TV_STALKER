@@ -602,7 +602,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 }
     if (!freshUrl) {
         try {
-             auth = await engine.authenticate(configData, configData.proxy);
+            const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
                 const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 let linkRes;
