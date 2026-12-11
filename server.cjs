@@ -569,7 +569,7 @@ function updateMasterCheckbox(groupId) {
 
 
 
-// ===== METADATA SHIELD (HLS SEGMENTADO TIZEN + WATCHDOG) =====
+// ===== METADATA SHIELD (HLS LIVE 10s TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -587,12 +587,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 115 SEGUNDOS (Mantém o link vivo até quase ao limite do portal)
+    // ✅ CACHE DE 35 SEGUNDOS (Troca o link antes do tit4nium matar aos 50s)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 115000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 35000)) {
         freshUrl = global.hlsCache[uuid].url;
         if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
     }
@@ -639,20 +639,23 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ FALSOS SEGMENTOS (12 blocos de 10s = 2 minutos de vídeo)
-        // Engana o player da TV para ele gerir o buffer e não reiniciar o stream
-        let segmentos = "";
-        for (let i = 0; i < 12; i++) {
-            segmentos += `#EXTINF:10.0,\n${freshUrl}\n`;
-        }
+        // ✅ HLS LIVE DINÂMICO (Obriga o Tizen a pedir um pedaço de cada vez)
+        if (!global.hlsStartTime) global.hlsStartTime = {};
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+        
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
+        
+        // A sequência muda a cada 10 segundos. O Tizen vai pedir o próximo pedaço.
+        const currentSeq = Math.floor(elapsedSeconds / 10);
 
-        // ✅ LIVE PLAYLIST (O Tizen vai ler os pedaços e renovar quando chegar ao fim)
+        // ✅ SEM EVENT (O Tizen trata como live real e vai buscar o próximo pedaço)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:10
-#EXT-X-MEDIA-SEQUENCE:0
-#EXT-X-PLAYLIST-TYPE:EVENT
-${segmentos}`;
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXTINF:10.0,
+${freshUrl}`;
         
         res.send(m3u8);
     } catch(e) {
