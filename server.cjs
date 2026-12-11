@@ -517,6 +517,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         channelId = channelId.replace('.m3u8', '');
     }
 
+    // ✅ DECLARAÇÃO QUE FALTAVA AQUI!
+    const lists = addon.parseConfig(config);
+    const configData = lists[listIdx];
+    if (!configData) return res.status(400).end();
+
     // ✅ DESCODIFICA O BASE64 DA TV
     let stalkerCmd = "";
     try {
