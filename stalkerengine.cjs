@@ -186,11 +186,7 @@ function extractUrl(jsData) {
                 return fixedUrl;
             }
         }
-// ✅ Adiciona o format=ts para o tit4nium não cortar a ligação
-if (!url.includes('.ts') && !url.includes('.m3u8') && !url.includes('.mp4')) {
-    url += (url.includes('?') ? '&' : '?') + 'format=ts';
-}
-
+// URL válida mas sem duplicação → devolve como está
 return url;
     } catch(e) {
         // URL inválida (ex: tem TAB, mangled) → devolve raw para o portal decidir
