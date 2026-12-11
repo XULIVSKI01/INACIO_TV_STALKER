@@ -648,8 +648,8 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         
         // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
       // SUBSTITUI O BLOCO ANTIGO POR ESTE:
-        const currentSeq = parseInt(sid) || 0;
-        const programTime = new Date().toISOString(); 
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
         // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
         // Mesmo URL durante toda a reprodução. AVPlay da Samsung
