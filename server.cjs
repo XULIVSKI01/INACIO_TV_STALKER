@@ -501,7 +501,7 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (HLS 5s OTIMIZADO AVPLAY) =====
+// ===== METADATA SHIELD (HLS 10s OTIMIZADO AVPLAY) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -519,12 +519,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 15 SEGUNDOS (Renova antes do tit4nium cortar)
+    // ✅ CACHE DE 30 SEGUNDOS (Troca antes de o tit4nium cortar aos 50s)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 15000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 30000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -532,7 +532,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // O engine agora devolve o link limpo (sem format=ts)
                 freshUrl = await engine.createStreamLink(auth, configData, uuid, 'tv');
                 
                 if (freshUrl) {
@@ -551,12 +550,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     if (!freshUrl) return res.status(502).send("Sem link");
 
     try {
-        // ✅ ADICIONA O FORMAT=TS APENAS AQUI PARA O AVPLAY
-        let playUrl = freshUrl;
-        if (!playUrl.includes('.ts') && !playUrl.includes('.m3u8') && !playUrl.includes('.mp4')) {
-            playUrl += (playUrl.includes('?') ? '&' : '?') + 'format=ts';
-        }
-
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
@@ -567,20 +560,20 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ BLOCOS DE 5 SEGUNDOS (O AVPlay pede os pedaços e limpa o buffer)
-        const currentSeq = Math.floor(elapsedSeconds / 5);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 5000)).toISOString();
+        // ✅ BLOCOS DE 10 SEGUNDOS (O AVPlay adora e faz o buffer)
+        const currentSeq = Math.floor(elapsedSeconds / 10);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 10000)).toISOString();
 
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:5
+#EXT-X-TARGETDURATION:10
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-DISCONTINUITY-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-DISCONTINUITY
-#EXTINF:5.0,
-${playUrl}`;
+#EXTINF:10.0,
+${freshUrl}`;
         
         res.send(m3u8);
     } catch(e) {
@@ -588,7 +581,6 @@ ${playUrl}`;
         if (!res.headersSent) res.status(500).end();
     }
 });
-
 /*
 // ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
