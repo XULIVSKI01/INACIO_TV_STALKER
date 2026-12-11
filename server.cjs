@@ -502,6 +502,13 @@ function updateMasterCheckbox(groupId) {
 // Rotas do Stremio
 
 // ===== METADATA SHIELD (HLS 10s OTIMIZADO AVPLAY) =====
+// ✅ Adiciona suporte HEAD para a TV não bloquear o link
+app.head("/meta/:config/:listIdx/:channelId", (req, res) => {
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.status(200).end();
+});
+
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -510,16 +517,19 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         channelId = channelId.replace('.m3u8', '');
     }
 
-    const lists = addon.parseConfig(config);
-    const configData = lists[listIdx];
-    if (!configData) return res.status(400).end();
+    // ✅ DESCODIFICA O BASE64 DA TV
+    let stalkerCmd = "";
+    try {
+        stalkerCmd = Buffer.from(channelId.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    } catch(e) {
+        stalkerCmd = decodeURIComponent(channelId);
+    }
 
-    const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 30 SEGUNDOS (Troca antes de o tit4nium cortar aos 50s)
+    // ✅ CACHE DE 30 SEGUNDOS
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
@@ -560,7 +570,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ BLOCOS DE 10 SEGUNDOS (O AVPlay adora e faz o buffer)
         const currentSeq = Math.floor(elapsedSeconds / 10);
         const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 10000)).toISOString();
 
