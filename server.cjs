@@ -53,7 +53,23 @@ function applyNewToken(auth, newToken) {
 }
 
 async function pingWatchdog(configData, auth, init) {
-    const url = `\( {auth.api}type=watchdog&action=get_events&cur_play_type=1&event_active_id=0&init= \){init ? 1 : 0}&sn=\( {encodeURIComponent(auth.authData.sn)}&token= \){auth.token}&JsHttpRequest=1-0`;
+    const base = String((auth && auth.api) || "").trim();
+    if (!base.startsWith("http")) {
+        console.warn(`[WATCHDOG] api invalida: ${base}`);
+        return;
+    }
+    const q = new URLSearchParams({
+        type: "watchdog",
+        action: "get_events",
+        cur_play_type: "1",
+        event_active_id: "0",
+        init: init ? "1" : "0",
+        sn: String((auth.authData && auth.authData.sn) || ""),
+        token: String(auth.token || ""),
+        JsHttpRequest: "1-0"
+    });
+    const sep = base.endsWith("?") || base.endsWith("&") ? "" : (base.includes("?") ? "&" : "?");
+    const url = base + sep + q.toString();
     const res = await axios.get(url, engine.getAxiosOpts(configData, {
         headers: auth.authData.headers,
         timeout: 5000
@@ -576,7 +592,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 3 * 60 * 1000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 4 * 60 * 60 * 1000)) {
     freshUrl = global.hlsCache[uuid].url;
     if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
     }
