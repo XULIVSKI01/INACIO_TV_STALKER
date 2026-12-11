@@ -586,18 +586,15 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
-    // ADICIONA ESTAS DUAS LINHAS AQUI:
-    const sid = String(req.query.sid || "0");
-    const cacheKey = `${uuid}_${sid}`;
     
-
+    
     // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
     if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 4 * 60 * 60 * 1000)) {
-        freshUrl = global.hlsCache[uuid].url;
+    freshUrl = global.hlsCache[uuid].url;
     if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
 }
     if (!freshUrl) {
@@ -628,7 +625,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-                    global.hlsCache[cacheKey] = { url: freshUrl, timestamp: now, auth };
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now, auth };
                     startWatchdog(configData, auth);
                 }
             }
