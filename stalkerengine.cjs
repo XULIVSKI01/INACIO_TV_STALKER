@@ -118,7 +118,7 @@ for (const path of classicPaths) {
 async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
     const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
     const seriesParam = sNum ? `&series=${sNum}` : '';
-    const chCheck = type === "tv" ? "&force_ch_link_check=1" : "";
+    const chCheck = "";
     const realCmd = stalkerCmd;
 
     const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }, config.proxy);
@@ -186,9 +186,12 @@ function extractUrl(jsData) {
                 return fixedUrl;
             }
         }
+// ✅ Adiciona o format=ts para o tit4nium não cortar a ligação
+if (!url.includes('.ts') && !url.includes('.m3u8') && !url.includes('.mp4')) {
+    url += (url.includes('?') ? '&' : '?') + 'format=ts';
+}
 
-        // URL válida mas sem duplicação → devolve como está
-        return url;
+return url;
     } catch(e) {
         // URL inválida (ex: tem TAB, mangled) → devolve raw para o portal decidir
         console.log(`[URL RAW] URL inválida, a devolver raw: ${url.substring(0, 80)}`);
