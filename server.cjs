@@ -634,7 +634,12 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    try {
+        try {
+        // ✅ FORMAT=TS: Obriga o tit4nium a enviar o fluxo contínuo (A linha que faltava!)
+        if (!freshUrl.includes('.ts') && !freshUrl.includes('.m3u8') && !freshUrl.includes('.mp4')) {
+            freshUrl += (freshUrl.includes('?') ? '&' : '?') + 'format=ts';
+        }
+
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
