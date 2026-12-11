@@ -39,72 +39,6 @@ function extractUrlFix(jsData) {
     }
 }
 
-function applyNewToken(auth, newToken) {
-    if (!newToken || newToken === auth.token) return;
-    auth.token = newToken;
-    const h = auth.authData && auth.authData.headers;
-    if (!h) return;
-    h.Authorization = `Bearer ${newToken}`;
-    if (h.Cookie) {
-        h.Cookie = h.Cookie
-            .replace(/token=[^;]+/, `token=${newToken}`)
-            .replace(/access_token=[^;]+/, `access_token=${newToken}`);
-    }
-}
-
-async function pingWatchdog(configData, auth, init) {
-    const base = String((auth && auth.api) || "").trim();
-    if (!base.startsWith("http")) {
-        console.warn(`[WATCHDOG] api invalida: ${base}`);
-        return;
-    }
-    const q = new URLSearchParams({
-        type: "watchdog",
-        action: "get_events",
-        cur_play_type: "1",
-        event_active_id: "0",
-        init: init ? "1" : "0",
-        sn: String((auth.authData && auth.authData.sn) || ""),
-        token: String(auth.token || ""),
-        JsHttpRequest: "1-0"
-    });
-    const sep = base.endsWith("?") || base.endsWith("&") ? "" : (base.includes("?") ? "&" : "?");
-    const url = base + sep + q.toString();
-    const res = await axios.get(url, engine.getAxiosOpts(configData, {
-        headers: auth.authData.headers,
-        timeout: 5000
-    }));
-    applyNewToken(auth, res.data?.js?.token);
-}
-
-const watchdogs = new Map();
-function startWatchdog(configData, auth) {
-    const key = `\( {configData.url}| \){configData.mac || ""}`;
-    let st = watchdogs.get(key);
-    if (st) {
-        st.auth = auth;
-        st.last = Date.now();
-        return;
-    }
-    st = { auth, last: Date.now() };
-    const tick = async (init) => {
-        if (Date.now() - st.last > 3 * 60 * 60 * 1000) {
-            clearInterval(st.timer);
-            watchdogs.delete(key);
-            return;
-        }
-        try {
-            await pingWatchdog(configData, st.auth, init);
-            console.log(`[WATCHDOG] ok ${configData.name || configData.url}`);
-        } catch (e) {
-            console.warn(`[WATCHDOG] ${e.message}`);
-        }
-    };
-    tick(true);
-    st.timer = setInterval(() => tick(false), 30 * 1000);
-    watchdogs.set(key, st);
-}
-
 // ============================================================
 // KEEP-ALIVE: mantém a sessão do portal viva (como um MAG real)
 // ============================================================
@@ -566,10 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-
-
-
-// ===== METADATA SHIELD (HLS LIVE 10s TIZEN) =====
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -587,14 +518,13 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DE 35 SEGUNDOS (Troca o link antes do tit4nium matar aos 50s)
+    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 35000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
-        if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
     }
 
     if (!freshUrl) {
@@ -625,8 +555,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now, auth };
-                    startWatchdog(configData, auth);
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
                 }
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
@@ -634,32 +563,31 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-        try {
-        // ✅ FORMAT=TS: Obriga o tit4nium a enviar o fluxo contínuo (A linha que faltava!)
-        if (!freshUrl.includes('.ts') && !freshUrl.includes('.m3u8') && !freshUrl.includes('.mp4')) {
-            freshUrl += (freshUrl.includes('?') ? '&' : '?') + 'format=ts';
-        }
-
+    try {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ HLS LIVE DINÂMICO (Obriga o Tizen a pedir um pedaço de cada vez)
+        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // A sequência muda a cada 10 segundos. O Tizen vai pedir o próximo pedaço.
-        const currentSeq = Math.floor(elapsedSeconds / 10);
+        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-        // ✅ SEM EVENT (O Tizen trata como live real e vai buscar o próximo pedaço)
+        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:10
+#EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXTINF:10.0,
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:60.0,
 ${freshUrl}`;
         
         res.send(m3u8);
