@@ -586,8 +586,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
-    
-    
+
     // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
@@ -596,7 +595,8 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 4 * 60 * 60 * 1000)) {
     freshUrl = global.hlsCache[uuid].url;
     if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
-}
+    }
+
     if (!freshUrl) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
@@ -647,7 +647,6 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
         // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
-      // SUBSTITUI O BLOCO ANTIGO POR ESTE:
         const currentSeq = Math.floor(elapsedSeconds / 60);
         const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
