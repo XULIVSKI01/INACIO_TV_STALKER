@@ -569,7 +569,7 @@ function updateMasterCheckbox(groupId) {
 
 
 
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+// ===== METADATA SHIELD (HLS 15s TIZEN + WATCHDOG) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -587,14 +587,15 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
+    // ✅ CACHE DE 45 SEGUNDOS (A TV pede a cada 15s, mas o portal só é incomodado a cada 45s)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     let freshUrl = null;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 4 * 60 * 60 * 1000)) {
-    freshUrl = global.hlsCache[uuid].url;
-    if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
+        freshUrl = global.hlsCache[uuid].url;
+        // ✅ MANTÉM O TEU WATCHDOG ATIVO (Excelente ideia!)
+        if (global.hlsCache[uuid].auth) startWatchdog(configData, global.hlsCache[uuid].auth);
     }
 
     if (!freshUrl) {
@@ -626,6 +627,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
                     global.hlsCache[uuid] = { url: freshUrl, timestamp: now, auth };
+                    // ✅ INICIA O WATCHDOG
                     startWatchdog(configData, auth);
                 }
             }
@@ -639,25 +641,21 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
         
-        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
         if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
         const elapsedMs = Date.now() - global.hlsStartTime[uuid];
         const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
-        const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+        // ✅ SEGMENTOS DE 15 SEGUNDOS (Dá margem para o tit4nium)
+        const currentSeq = Math.floor(elapsedSeconds / 15);
 
-        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
-        // Mesmo URL durante toda a reprodução. AVPlay da Samsung
-// fecha o socket em cada EXTINF e não recupera se o seguinte falhar.
-const m3u8 = `#EXTM3U
+        // ✅ HLS LIMPO (Sem EVENT, sem DISCONTINUITY)
+        const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:86400
-#EXT-X-MEDIA-SEQUENCE:0
-#EXTINF:86400.0,
+#EXT-X-TARGETDURATION:15
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXTINF:15.0,
 ${freshUrl}`;
         
         res.send(m3u8);
