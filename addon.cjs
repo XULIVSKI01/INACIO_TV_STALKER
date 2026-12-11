@@ -643,17 +643,21 @@ async getStreams(type, id, configBase64, host) {
         // ⚡ ATALHO PARA TV: Não pedimos o link ao portal aqui.
         // Enviamos logo o link .m3u8 para o Stremio e o nosso servidor /meta/ trata de ir buscar o link fresco!
         if (type === 'tv' && config?.useDirect !== false) {
-            const decodedCmd = decodeURIComponent(sId);
-            const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
-            
-            streams.push({ 
-                name: '🟢 ' + name, 
-                url: finalUrl, 
-                title: '⚡ Directo TV (HLS)', 
-                behaviorHints: { notWebReady: true }, 
-                contentType: 'application/x-mpegURL' 
-            });
-            directAdded = true;
+    const decodedCmd = decodeURIComponent(sId);
+    
+    // ✅ CODIFICA EM BASE64 (Esconde o http:// e o localhost do Stremio da TV)
+    const safeCmd = Buffer.from(decodedCmd).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${safeCmd}.m3u8`;
+    
+    streams.push({ 
+        name: '🟢 ' + name, 
+        url: finalUrl, 
+        title: '⚡ Directo TV (HLS)',
+        behaviorHints: { notWebReady: true }, 
+        contentType: 'application/x-mpegURL' 
+    });
+    directAdded = true;
+}
         } else {
             // --- Lógica normal para Filmes e Séries (VOD) ---
             let auth = await engine.authenticate(config, config.proxy);
