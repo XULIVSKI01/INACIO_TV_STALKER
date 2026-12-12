@@ -53,6 +53,91 @@ function rememberConfig(configB64) {
         global.recentConfigs.delete(first);
     }
 }
+
+const watchdogTimers = new Map();
+
+async function touchWatchdog(list) {
+    const auth = await engine.authenticate(list, list.proxy);
+    if (!auth || !auth.api || !auth.token) return;
+    const url = `\( {auth.api}type=watchdog&action=get_events&cur_play_type=1&event_active_id=0&init=0&sn= \){auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+    const res = await axios.get(url, engine.getAxiosOpts(list, {
+        headers: auth.authData.headers,
+        timeout: 4000
+    }));
+    const newToken = res.data?.js?.token;
+    if (newToken && newToken !== auth.token) {
+        auth.token = newToken;
+        auth.authData.headers.Authorization = `Bearer ${newToken}`;
+        if (auth.authData.headers.Cookie) {
+            auth.authData.headers.Cookie = auth.authData.headers.Cookie
+                .replace(/token=[^;]+/, `token=${newToken}`)
+                .replace(/access_token=[^;]+/, `access_token=${newToken}`);
+        }
+    }
+    console.log(`[WATCHDOG] ok ${list.name || list.url}`);
+}
+
+function armWatchdog(list) {
+    const key = `\( {list.url}| \){(list.mac || "").toUpperCase()}`;
+    let slot = watchdogTimers.get(key);
+    if (!slot) {
+        const tick = () => {
+            touchWatchdog(list).catch((e) => console.warn(`[WATCHDOG] ${e.message}`));
+        };
+        tick();
+        slot = { interval: setInterval(tick, 25 * 1000), stop: null };
+        watchdogTimers.set(key, slot);
+    }
+    if (slot.stop) clearTimeout(slot.stop);
+    slot.stop = setTimeout(() => {
+        clearInterval(slot.interval);
+        watchdogTimers.delete(key);
+        console.log(`[WATCHDOG] parado ${key}`);
+    }, 15 * 60 * 1000);
+}
+
+const watchdogTimers = new Map();
+
+async function touchWatchdog(list) {
+    const auth = await engine.authenticate(list, list.proxy);
+    if (!auth || !auth.api || !auth.token) return;
+    const url = `\( {auth.api}type=watchdog&action=get_events&cur_play_type=1&event_active_id=0&init=0&sn= \){auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+    const res = await axios.get(url, engine.getAxiosOpts(list, {
+        headers: auth.authData.headers,
+        timeout: 4000
+    }));
+    const newToken = res.data?.js?.token;
+    if (newToken && newToken !== auth.token) {
+        auth.token = newToken;
+        auth.authData.headers.Authorization = `Bearer ${newToken}`;
+        if (auth.authData.headers.Cookie) {
+            auth.authData.headers.Cookie = auth.authData.headers.Cookie
+                .replace(/token=[^;]+/, `token=${newToken}`)
+                .replace(/access_token=[^;]+/, `access_token=${newToken}`);
+        }
+    }
+    console.log(`[WATCHDOG] ok ${list.name || list.url}`);
+}
+
+function armWatchdog(list) {
+    const key = `\( {list.url}| \){(list.mac || "").toUpperCase()}`;
+    let slot = watchdogTimers.get(key);
+    if (!slot) {
+        const tick = () => {
+            touchWatchdog(list).catch((e) => console.warn(`[WATCHDOG] ${e.message}`));
+        };
+        tick();
+        slot = { interval: setInterval(tick, 25 * 1000), stop: null };
+        watchdogTimers.set(key, slot);
+    }
+    if (slot.stop) clearTimeout(slot.stop);
+    slot.stop = setTimeout(() => {
+        clearInterval(slot.interval);
+        watchdogTimers.delete(key);
+        console.log(`[WATCHDOG] parado ${key}`);
+    }, 15 * 60 * 1000);
+}
+
 /*
 // Um único envio de get_events (mantém sessão viva)
 async function sendKeepAlive(list) {
@@ -500,11 +585,10 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
-    
+
     if (channelId.endsWith('.m3u8')) {
         channelId = channelId.replace('.m3u8', '');
     }
@@ -513,40 +597,46 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
+    armWatchdog(configData);
+
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
+    const URL_TTL = 50 * 1000;
     let freshUrl = null;
+    let discontinuity = false;
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
-        freshUrl = global.hlsCache[uuid].url;
+    const cached = global.hlsCache[uuid];
+    if (cached && (now - cached.timestamp < URL_TTL)) {
+        freshUrl = cached.url;
+        discontinuity = !!cached.discontinuity;
+        cached.discontinuity = false;
     }
 
     if (!freshUrl) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkUrl = `\( {auth.api}type=itv&action=create_link&cmd= \){encodeURIComponent(uuid)}&sn=\( {auth.authData.sn}&token= \){auth.token}&long_lived=1&JsHttpRequest=1-0`;
                 let linkRes;
-                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
-                
+                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch (e) { linkRes = {}; }
+
                 let url = extractUrlFix(linkRes.data?.js);
                 if (!url) {
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 30; p++) {
                         const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                        const r = await axios.get(`${auth.api}${q}`, opts);
+                        const r = await axios.get(`\( {auth.api} \){q}`, opts);
                         const items = r.data?.js?.data || r.data?.js || [];
                         const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) { url = found.cmd; break; }
                     }
                 }
-                
+
                 if (url) {
                     freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
                     if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
@@ -555,43 +645,38 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
                         if (base.endsWith('/')) base = base.slice(0, -1);
                         freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
                     }
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                    const prev = cached && cached.url;
+                    discontinuity = !!(prev && prev !== freshUrl);
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now, discontinuity: false };
                 }
             }
-        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
+        } catch (e) { console.log(`[HLS] Erro: ${e.message}`); }
     }
 
     if (!freshUrl) return res.status(502).send("Sem link");
+
+    if (/\.m3u8(\?|$)/i.test(freshUrl)) {
+        return res.redirect(302, freshUrl);
+    }
 
     try {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
-        
-        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
-        if (!global.hlsStartTime) global.hlsStartTime = {};
-        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
-        
-        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
-        const elapsedSeconds = Math.floor(elapsedMs / 1000);
-        
-        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
-        const currentSeq = Math.floor(elapsedSeconds / 60);
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
+        const SEG = 20;
+        const seq = Math.floor(Date.now() / 1000 / SEG);
+        const disc = discontinuity ? "#EXT-X-DISCONTINUITY\n" : "";
+
         const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
-#EXT-X-MEDIA-SEQUENCE:${currentSeq}
-#EXT-X-PLAYLIST-TYPE:EVENT
-#EXT-X-PROGRAM-DATE-TIME:${programTime}
-#EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:60.0,
+#EXT-X-TARGETDURATION:${SEG}
+#EXT-X-MEDIA-SEQUENCE:${seq}
+\( {disc}#EXTINF: \){SEG}.0,
 ${freshUrl}`;
-        
+
         res.send(m3u8);
-    } catch(e) {
+    } catch (e) {
         console.log(`[HLS-SHIELD] Erro: ${e.message}`);
         if (!res.headersSent) res.status(500).end();
     }
