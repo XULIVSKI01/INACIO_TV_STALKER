@@ -56,25 +56,50 @@ function rememberConfig(configB64) {
 
 const watchdogTimers = new Map();
 
-async function touchWatchdog(list) {
-    const auth = await engine.authenticate(list, list.proxy);
-    if (!auth || !auth.api || !auth.token) return;
-    const url = `\( {auth.api}type=watchdog&action=get_events&cur_play_type=1&event_active_id=0&init=0&sn= \){auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-    const res = await axios.get(url, engine.getAxiosOpts(list, {
-        headers: auth.authData.headers,
-        timeout: 4000
-    }));
-    const newToken = res.data?.js?.token;
-    if (newToken && newToken !== auth.token) {
-        auth.token = newToken;
-        auth.authData.headers.Authorization = `Bearer ${newToken}`;
-        if (auth.authData.headers.Cookie) {
-            auth.authData.headers.Cookie = auth.authData.headers.Cookie
-                .replace(/token=[^;]+/, `token=${newToken}`)
-                .replace(/access_token=[^;]+/, `access_token=${newToken}`);
-        }
+function buildPortalUrl(api, params) {
+    const u = new URL(String(api || "").trim());
+    for (const [k, v] of Object.entries(params)) {
+        if (v === undefined || v === null || v === "") continue;
+        u.searchParams.set(k, String(v));
     }
-    console.log(`[WATCHDOG] ok ${list.name || list.url}`);
+    return u.toString();
+}
+
+async function touchWatchdog(list) {
+    try {
+        const auth = await engine.authenticate(list, list.proxy);
+        if (!auth || !auth.api || !auth.token) {
+            console.warn(`[WATCHDOG] sem auth ${list && list.url}`);
+            return;
+        }
+        const url = buildPortalUrl(auth.api, {
+            type: "watchdog",
+            action: "get_events",
+            cur_play_type: "1",
+            event_active_id: "0",
+            init: "0",
+            sn: auth.authData.sn || "",
+            token: auth.token,
+            JsHttpRequest: "1-0"
+        });
+        const res = await axios.get(url, engine.getAxiosOpts(list, {
+            headers: auth.authData.headers,
+            timeout: 4000
+        }));
+        const newToken = res.data?.js?.token;
+        if (newToken && newToken !== auth.token) {
+            auth.token = newToken;
+            auth.authData.headers.Authorization = `Bearer ${newToken}`;
+            if (auth.authData.headers.Cookie) {
+                auth.authData.headers.Cookie = auth.authData.headers.Cookie
+                    .replace(/token=[^;]+/, `token=${newToken}`)
+                    .replace(/access_token=[^;]+/, `access_token=${newToken}`);
+            }
+        }
+        console.log(`[WATCHDOG] ok ${list.name || list.url}`);
+    } catch (e) {
+        console.warn(`[WATCHDOG] \( {e.message} portal= \){list && list.url}`);
+    }
 }
 
 function armWatchdog(list) {
@@ -547,9 +572,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
 
-    if (channelId.endsWith('.m3u8')) {
-        channelId = channelId.replace('.m3u8', '');
-    }
+    if (channelId.endsWith('.m3u8')) channelId = channelId.replace(/\.m3u8$/i, '');
 
     const lists = addon.parseConfig(config);
     const configData = lists[listIdx];
@@ -557,87 +580,92 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     armWatchdog(configData);
 
-    const stalkerCmd = decodeURIComponent(channelId);
-    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+    let stalkerCmd = channelId;
+    try { stalkerCmd = decodeURIComponent(channelId); } catch (e) {}
 
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    const idMatch = cleanCmd.match(/\/ch\/(\d+)/i);
+    const cmds = [];
+    if (cleanCmd) cmds.push(cleanCmd);
+    if (stalkerCmd && stalkerCmd !== cleanCmd) cmds.push(stalkerCmd);
+    if (idMatch) cmds.push(idMatch[1]);
+
+    const cacheKey = idMatch ? idMatch[1] : cleanCmd;
     if (!global.hlsCache) global.hlsCache = {};
     const now = Date.now();
     const URL_TTL = 50 * 1000;
     let freshUrl = null;
     let discontinuity = false;
 
-    const cached = global.hlsCache[uuid];
+    const cached = global.hlsCache[cacheKey];
     if (cached && (now - cached.timestamp < URL_TTL)) {
         freshUrl = cached.url;
-        discontinuity = !!cached.discontinuity;
-        cached.discontinuity = false;
     }
 
     if (!freshUrl) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                const linkUrl = `\( {auth.api}type=itv&action=create_link&cmd= \){encodeURIComponent(uuid)}&sn=\( {auth.authData.sn}&token= \){auth.token}&long_lived=1&JsHttpRequest=1-0`;
-                let linkRes;
-                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch (e) { linkRes = {}; }
+            if (!auth || !auth.api) throw new Error("sem auth");
 
-                let url = extractUrlFix(linkRes.data?.js);
-                if (!url) {
-                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-                    for (let p = 1; p <= 30; p++) {
-                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
-                        const r = await axios.get(`\( {auth.api} \){q}`, opts);
-                        const items = r.data?.js?.data || r.data?.js || [];
-                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
-                        if (found && found.cmd) { url = found.cmd; break; }
-                    }
-                }
-
-                if (url) {
-                    freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
-                        let base = configData.url.trim();
-                        if (base.endsWith('/c/')) base = base.slice(0, -3);
-                        if (base.endsWith('/')) base = base.slice(0, -1);
-                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-                    }
-                    const prev = cached && cached.url;
-                    discontinuity = !!(prev && prev !== freshUrl);
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now, discontinuity: false };
+            let url = null;
+            for (const cmd of cmds) {
+                const linkUrl = buildPortalUrl(auth.api, {
+                    type: "itv",
+                    action: "create_link",
+                    cmd: cmd,
+                    sn: auth.authData.sn || "",
+                    token: auth.token,
+                    long_lived: "1",
+                    JsHttpRequest: "1-0"
+                });
+                try {
+                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, {
+                        headers: auth.authData.headers,
+                        timeout: 5000
+                    }));
+                    url = extractUrlFix(linkRes.data?.js);
+                    if (url) break;
+                } catch (e) {
+                    console.warn(`[HLS] create_link falhou (${cmd}): ${e.message}`);
                 }
             }
-        } catch (e) { console.log(`[HLS] Erro: ${e.message}`); }
+
+            if (url) {
+                freshUrl = String(url).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                freshUrl = freshUrl.replace(/[\s\t\r\n]+/g, "");
+                if (freshUrl.includes("localhost") || freshUrl.includes("127.0.0.1")) {
+                    let base = configData.url.trim();
+                    if (base.endsWith("/c/")) base = base.slice(0, -3);
+                    if (base.endsWith("/")) base = base.slice(0, -1);
+                    freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                }
+                const prev = cached && cached.url;
+                discontinuity = !!(prev && prev !== freshUrl);
+                global.hlsCache[cacheKey] = { url: freshUrl, timestamp: now };
+                console.log(`[HLS] link ${freshUrl.substring(0, 80)}`);
+            }
+        } catch (e) {
+            console.log(`[HLS] Erro: \( {e.message} portal= \){configData.url}`);
+        }
     }
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    if (/\.m3u8(\?|$)/i.test(freshUrl)) {
-        return res.redirect(302, freshUrl);
-    }
+    if (/\.m3u8(\?|$)/i.test(freshUrl)) return res.redirect(302, freshUrl);
 
-    try {
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Access-Control-Allow-Origin", "*");
 
-        const SEG = 20;
-        const seq = Math.floor(Date.now() / 1000 / SEG);
-        const disc = discontinuity ? "#EXT-X-DISCONTINUITY\n" : "";
-
-        const m3u8 = `#EXTM3U
+    const SEG = 20;
+    const seq = Math.floor(Date.now() / 1000 / SEG);
+    const disc = discontinuity ? "#EXT-X-DISCONTINUITY\n" : "";
+    res.send(`#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:${SEG}
 #EXT-X-MEDIA-SEQUENCE:${seq}
 \( {disc}#EXTINF: \){SEG}.0,
-${freshUrl}`;
-
-        res.send(m3u8);
-    } catch (e) {
-        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
-        if (!res.headersSent) res.status(500).end();
-    }
+${freshUrl}`);
 });
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
