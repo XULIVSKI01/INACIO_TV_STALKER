@@ -94,49 +94,7 @@ function armWatchdog(list) {
         watchdogTimers.delete(key);
         console.log(`[WATCHDOG] parado ${key}`);
     }, 15 * 60 * 1000);
-}
-
-const watchdogTimers = new Map();
-
-async function touchWatchdog(list) {
-    const auth = await engine.authenticate(list, list.proxy);
-    if (!auth || !auth.api || !auth.token) return;
-    const url = `\( {auth.api}type=watchdog&action=get_events&cur_play_type=1&event_active_id=0&init=0&sn= \){auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-    const res = await axios.get(url, engine.getAxiosOpts(list, {
-        headers: auth.authData.headers,
-        timeout: 4000
-    }));
-    const newToken = res.data?.js?.token;
-    if (newToken && newToken !== auth.token) {
-        auth.token = newToken;
-        auth.authData.headers.Authorization = `Bearer ${newToken}`;
-        if (auth.authData.headers.Cookie) {
-            auth.authData.headers.Cookie = auth.authData.headers.Cookie
-                .replace(/token=[^;]+/, `token=${newToken}`)
-                .replace(/access_token=[^;]+/, `access_token=${newToken}`);
-        }
-    }
-    console.log(`[WATCHDOG] ok ${list.name || list.url}`);
-}
-
-function armWatchdog(list) {
-    const key = `\( {list.url}| \){(list.mac || "").toUpperCase()}`;
-    let slot = watchdogTimers.get(key);
-    if (!slot) {
-        const tick = () => {
-            touchWatchdog(list).catch((e) => console.warn(`[WATCHDOG] ${e.message}`));
-        };
-        tick();
-        slot = { interval: setInterval(tick, 25 * 1000), stop: null };
-        watchdogTimers.set(key, slot);
-    }
-    if (slot.stop) clearTimeout(slot.stop);
-    slot.stop = setTimeout(() => {
-        clearInterval(slot.interval);
-        watchdogTimers.delete(key);
-        console.log(`[WATCHDOG] parado ${key}`);
-    }, 15 * 60 * 1000);
-}
+} 
 
 /*
 // Um único envio de get_events (mantém sessão viva)
