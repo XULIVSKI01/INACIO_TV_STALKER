@@ -657,15 +657,23 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.setHeader("Access-Control-Allow-Origin", "*");
 
-    const SEG = 20;
-    const seq = Math.floor(Date.now() / 1000 / SEG);
-    const disc = discontinuity ? "#EXT-X-DISCONTINUITY\n" : "";
+    if (!global.hlsStartTime) global.hlsStartTime = {};
+    if (!global.hlsStartTime[cacheKey]) global.hlsStartTime[cacheKey] = Date.now();
+
+    const elapsedSeconds = Math.floor((Date.now() - global.hlsStartTime[cacheKey]) / 1000);
+    const currentSeq = Math.floor(elapsedSeconds / 60);
+    const programTime = new Date(global.hlsStartTime[cacheKey] + (currentSeq * 60000)).toISOString();
+
     res.send(`#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:${SEG}
-#EXT-X-MEDIA-SEQUENCE:${seq}
-\( {disc}#EXTINF: \){SEG}.0,
-${freshUrl}`);
+#EXT-X-TARGETDURATION:60
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:60.0,
+${freshUrl}
+`);
 });
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
