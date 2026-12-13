@@ -568,6 +568,93 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
+function parseTvCmd(channelId) {
+    let stalkerCmd = channelId || "";
+    try { stalkerCmd = decodeURIComponent(channelId); } catch (e) {}
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    const idMatch = cleanCmd.match(/\/ch\/(\d+)/i);
+    const cmds = [];
+    if (cleanCmd) cmds.push(cleanCmd);
+    if (stalkerCmd && stalkerCmd !== cleanCmd) cmds.push(stalkerCmd);
+    if (idMatch) cmds.push(idMatch[1]);
+    return { stalkerCmd, cacheKey: idMatch ? idMatch[1] : cleanCmd, cmds };
+}
+
+async function freshDirectUrl(configData, cmds, cacheKey) {
+    if (!global.directTokens) global.directTokens = {};
+    const hit = global.directTokens[cacheKey];
+    if (hit && hit.url && Date.now() - hit.at < 30000) return hit.url;
+    if (hit && hit.pending) return hit.pending;
+
+    const pending = (async () => {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (!auth || !auth.api) throw new Error("sem auth");
+        let url = null;
+        for (const cmd of cmds) {
+            const linkUrl = buildPortalUrl(auth.api, {
+                type: "itv",
+                action: "create_link",
+                cmd,
+                sn: auth.authData.sn || "",
+                token: auth.token,
+                long_lived: "1",
+                JsHttpRequest: "1-0"
+            });
+            try {
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, {
+                    headers: auth.authData.headers,
+                    timeout: 5000
+                }));
+                url = extractUrlFix(linkRes.data?.js);
+                if (url) break;
+            } catch (e) {}
+        }
+        if (!url) throw new Error("sem link");
+        let fresh = String(url).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        fresh = fresh.replace(/[\s\t\r\n]+/g, "");
+        if (fresh.includes("localhost") || fresh.includes("127.0.0.1")) {
+            let base = configData.url.trim().replace(/\/c\/?\( /, "").replace(/\/ \)/, "");
+            fresh = fresh.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+        }
+        try {
+            const u = new URL(fresh);
+            u.searchParams.set("duration", "30");
+            fresh = u.toString();
+        } catch (e) {
+            fresh += (fresh.includes("?") ? "&" : "?") + "duration=30";
+        }
+        global.directTokens[cacheKey] = { url: fresh, at: Date.now() };
+        console.log("[GO] token novo");
+        return fresh;
+    })();
+
+    global.directTokens[cacheKey] = { pending, at: Date.now(), url: hit && hit.url };
+    try {
+        return await pending;
+    } catch (e) {
+        delete global.directTokens[cacheKey];
+        throw e;
+    }
+}
+
+app.get("/go/:config/:listIdx/:channelId/:seg", async (req, res) => {
+    const lists = addon.parseConfig(req.params.config);
+    const configData = lists[req.params.listIdx];
+    if (!configData) return res.status(400).end();
+    armWatchdog(configData);
+    const { cmds, cacheKey } = parseTvCmd(req.params.channelId);
+    console.log(`[GO] seg=${req.params.seg}`);
+    try {
+        const fresh = await freshDirectUrl(configData, cmds, cacheKey);
+        res.set("Cache-Control", "no-store");
+        res.set("Access-Control-Allow-Origin", "*");
+        return res.redirect(302, fresh);
+    } catch (e) {
+        console.log(`[GO] Erro: ${e.message}`);
+        return res.status(502).end();
+    }
+});
+
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
     let { channelId } = req.params;
@@ -576,90 +663,28 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const lists = addon.parseConfig(config);
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
-
     armWatchdog(configData);
 
-    let stalkerCmd = channelId;
-    try { stalkerCmd = decodeURIComponent(channelId); } catch (e) {}
-    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    const idMatch = cleanCmd.match(/\/ch\/(\d+)/i);
-    const cmds = [];
-    if (cleanCmd) cmds.push(cleanCmd);
-    if (stalkerCmd && stalkerCmd !== cleanCmd) cmds.push(stalkerCmd);
-    if (idMatch) cmds.push(idMatch[1]);
-    const cacheKey = idMatch ? idMatch[1] : cleanCmd;
+    const { stalkerCmd, cacheKey } = parseTvCmd(channelId);
+    if (!global.hlsStart) global.hlsStart = {};
+    if (!global.hlsStart[cacheKey]) global.hlsStart[cacheKey] = Date.now();
 
-    if (!global.hlsChain) global.hlsChain = {};
-    if (!global.hlsChain[cacheKey]) {
-        global.hlsChain[cacheKey] = { start: Date.now(), urls: {}, inflight: {} };
-    }
-    const state = global.hlsChain[cacheKey];
-    const seq = Math.floor((Date.now() - state.start) / 60000);
+    const SEG = 30;
+    const seq = Math.floor((Date.now() - global.hlsStart[cacheKey]) / (SEG * 1000));
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    const host = req.headers["x-forwarded-host"] || req.headers.host;
+    const base = `\( {proto}:// \){host}`;
 
-    async function loadSeg(n) {
-        if (state.urls[n]) return state.urls[n];
-        if (!state.inflight[n]) {
-            state.inflight[n] = (async () => {
-                const auth = await engine.authenticate(configData, configData.proxy);
-                if (!auth || !auth.api) throw new Error("sem auth");
-                let url = null;
-                for (const cmd of cmds) {
-                    const linkUrl = buildPortalUrl(auth.api, {
-                        type: "itv",
-                        action: "create_link",
-                        cmd,
-                        sn: auth.authData.sn || "",
-                        token: auth.token,
-                        long_lived: "1",
-                        JsHttpRequest: "1-0"
-                    });
-                    try {
-                        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, {
-                            headers: auth.authData.headers,
-                            timeout: 5000
-                        }));
-                        url = extractUrlFix(linkRes.data?.js);
-                        if (url) break;
-                    } catch (e) {
-                        console.warn(`[HLS] create_link falhou (${cmd}): ${e.message}`);
-                    }
-                }
-                if (!url) throw new Error("sem link");
-                let fresh = String(url).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                fresh = fresh.replace(/[\s\t\r\n]+/g, "");
-                if (fresh.includes("localhost") || fresh.includes("127.0.0.1")) {
-                    let base = configData.url.trim();
-                    if (base.endsWith("/c/")) base = base.slice(0, -3);
-                    if (base.endsWith("/")) base = base.slice(0, -1);
-                    fresh = fresh.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-                }
-                console.log(`[HLS] segmento ${n} novo`);
-                return fresh;
-            })().finally(() => { delete state.inflight[n]; });
-        }
-        state.urls[n] = await state.inflight[n];
-        return state.urls[n];
-    }
-
-    try {
-        await loadSeg(seq);
-        if (seq > 0) await loadSeg(seq - 1);
-    } catch (e) {
-        console.log(`[HLS] Erro: ${e.message}`);
-        if (!state.urls[seq]) return res.status(502).send("Sem link");
-    }
-
-    const from = Math.max(0, seq - 3);
     let m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
-#EXT-X-MEDIA-SEQUENCE:${from}
+#EXT-X-TARGETDURATION:${SEG}
+#EXT-X-MEDIA-SEQUENCE:${seq}
 #EXT-X-INDEPENDENT-SEGMENTS
 `;
-    for (let i = from; i <= seq; i++) {
-        if (!state.urls[i]) continue;
-        if (i !== from) m3u8 += `#EXT-X-DISCONTINUITY\n`;
-        m3u8 += `#EXTINF:60.0,\n${state.urls[i]}\n`;
+    for (let i = seq; i < seq + 4; i++) {
+        if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+        const u = `\( {base}/go/ \){encodeURIComponent(config)}/\( {listIdx}/ \){encodeURIComponent(stalkerCmd)}/${i}`;
+        m3u8 += `#EXTINF:\( {SEG}.0,\n \){u}\n`;
     }
 
     res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
