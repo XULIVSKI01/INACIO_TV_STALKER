@@ -586,7 +586,7 @@ const MAG_UA = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, 
 async function freshDirectUrl(configData, cmds, cacheKey) {
     if (!global.directTokens) global.directTokens = {};
     const hit = global.directTokens[cacheKey];
-    if (hit && hit.url && Date.now() - hit.at < 15000) return hit.url;
+    if (hit && hit.url && Date.now() - hit.at < 30000) return hit.url;
     if (hit && hit.pending) return hit.pending;
 
     let done, fail;
