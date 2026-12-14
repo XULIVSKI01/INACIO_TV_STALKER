@@ -597,6 +597,21 @@ async function freshDirectUrl(configData, cmds, cacheKey) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (!auth || !auth.api) throw new Error("sem auth");
+            // ✅ Tenta libertar o slot antigo no portal antes de pedir novo token
+try {
+    const stopUrl = buildPortalUrl(auth.api, {
+        type: "itv",
+        action: "stop_stream",
+        cmd: cmds[0] || "",
+        sn: auth.authData.sn || "",
+        token: auth.token,
+        JsHttpRequest: "1-0"
+    });
+    await axios.get(stopUrl, engine.getAxiosOpts(configData, {
+        headers: auth.authData.headers,
+        timeout: 2000
+    })).catch(() => {});
+} catch (e) {}
             let url = null;
             for (const cmd of cmds) {
                 const linkUrl = buildPortalUrl(auth.api, {
