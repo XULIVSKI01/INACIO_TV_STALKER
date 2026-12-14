@@ -586,7 +586,7 @@ const MAG_UA = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, 
 async function freshDirectUrl(configData, cmds, cacheKey) {
     if (!global.directTokens) global.directTokens = {};
     const hit = global.directTokens[cacheKey];
-    if (hit && hit.url && Date.now() - hit.at < 30000) return hit.url;
+    if (hit && hit.url && Date.now() - hit.at < 15000) return hit.url;
     if (hit && hit.pending) return hit.pending;
 
     let done, fail;
@@ -761,7 +761,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     try {
         const fresh = await freshDirectUrl(configData, cmds, cacheKey);
         if (!global.streamKind) global.streamKind = {};
-        if (!global.streamKind[cacheKey] || Date.now() - global.streamKind[cacheKey].at > 120000) {
+        if (!global.streamKind[cacheKey] || Date.now() - global.streamKind[cacheKey].at > 360000) {
             const hlsUrl = await findHls(fresh);
             global.streamKind[cacheKey] = { hls: !!hlsUrl, suffix: hlsUrl, at: Date.now() };
             console.log(hlsUrl ? "[PLAY] playlist HLS real" : "[PLAY] sem HLS, byterange");
