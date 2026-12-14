@@ -678,6 +678,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     // ✅ SEGMENTOS DE 10 SEGUNDOS
     const SEG = 10;
     const seq = Math.floor((Date.now() - global.hlsStart[cacheKey]) / (SEG * 1000));
+    console.log(`[PLAY] seq=${seq}`);
     const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
     const host = req.headers["x-forwarded-host"] || req.headers.host;
     
@@ -695,7 +696,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     for (let i = seq; i < seq + 2; i++) {
         if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
         // ✅ CORREÇÃO DAS CHAVETAS ${}
-        const u = `${base}/go/${encodeURIComponent(config)}/${listIdx}/${encodeURIComponent(stalkerCmd)}/${i}`;
+        const u = `${base}/go/${encodeURIComponent(config)}/${listIdx}/${encodeURIComponent(stalkerCmd)}/${i}.ts`;
         m3u8 += `#EXTINF:${SEG}.0,\n${u}\n`;
     }
 
