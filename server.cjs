@@ -98,7 +98,7 @@ async function touchWatchdog(list) {
         }
         console.log(`[WATCHDOG] ok ${list.name || list.url}`);
     } catch (e) {
-        console.warn(`[WATCHDOG] \( {e.message} portal= \){list && list.url}`);
+        console.warn(`[WATCHDOG] ${e.message} portal=${list && list.url}`);
     }
 }
 
