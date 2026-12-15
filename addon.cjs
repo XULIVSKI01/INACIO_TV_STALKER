@@ -677,7 +677,15 @@ async getStreams(type, id, configBase64, host) {
                 else {
                     console.log(`[LINK] A criar link para ${realCmd}...`);
                     const promise = (async () => {
-                        let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
+    // ✅ Bypass: se realCmd já é URL final (my-i10), usar directamente sem create_link
+    const cleanForCheck = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    if ((cleanForCheck.startsWith('http://') || cleanForCheck.startsWith('https://'))
+        && !cleanForCheck.includes('localhost') && !cleanForCheck.includes('127.0.0.1')) {
+        console.log(`[LINK] URL final detectado — bypass create_link`);
+        return cleanForCheck;
+    }
+    
+    let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
                         if (!url || url.trim() === "") {
                             console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
                             const newAuth = await engine.authenticate(config, config.proxy);
