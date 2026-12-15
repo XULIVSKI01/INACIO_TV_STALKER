@@ -582,8 +582,8 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 
     // 1º pedido = metadata
 global.metaShield[key] = now;
+global.metaShield[key + '_redirects'] = 0;   // ← ✅ RESET
 console.log(`[META-SHIELD] 1º pedido (metadata) → a responder localmente`);
-
     try {
         const url = await resolveRealUrl();
         if (url) {
