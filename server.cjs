@@ -500,6 +500,36 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
+
+async function refreshChannelUrl(configData, uuid) {
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (!auth) return null;
+        const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
+        
+        // Procura páginas 1-10 em paralelo (a maioria dos canais está aqui)
+        const promises = [];
+        for (let p = 1; p <= 10; p++) {
+            promises.push(
+                axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts)
+                    .then(r => r.data?.js?.data || r.data?.js || [])
+                    .catch(() => [])
+            );
+        }
+        const results = await Promise.all(promises);
+        
+        for (const items of results) {
+            const found = items.find(i => String(i.cmd || "").includes(uuid));
+            if (found && found.cmd) {
+                const url = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                console.log(`[REFRESH] URL nova encontrada`);
+                return url;
+            }
+        }
+    } catch(e) { console.log(`[REFRESH] Erro: ${e.message}`); }
+    return null;
+}
+
 // Este é o META ONDE PARECE FUNCIONA TUDO MAS SO FICOU A DUVIDA
 //NO SERVIDOR 200.WF. Vou testar uns dias e ver se realmente funciona.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
@@ -580,28 +610,55 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         return res.end(fakeTs);
     }
 
-    // 1º pedido = metadata
+// 1º pedido = metadata (novo ciclo)
 global.metaShield[key] = now;
-global.metaShield[key + '_redirects'] = 0;   // ← ✅ RESET
+global.metaShield[key + '_redirects'] = 0;      // ✅ RESET (bug 1)
 console.log(`[META-SHIELD] 1º pedido (metadata) → a responder localmente`);
-    try {
-        const url = await resolveRealUrl();
-        if (url) {
-            global.metaShield[key + '_real'] = url;
-            console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
-        }
-    } catch(e) {
-        console.error(`[META-SHIELD] Erro ao criar link: ${e.message}`);
-    }
 
-    const fakeTs = Buffer.alloc(188, 0);
-    fakeTs[0] = 0x47;
-    res.writeHead(200, {
-        'Content-Type': 'video/mp2t',
-        'Content-Length': fakeTs.length,
-        'Connection': 'close'
-    });
-    res.end(fakeTs);
+// ✅ Verificar se URL está stale (bug 2)
+const stalkerCmd2 = decodeURIComponent(channelId);
+const cleanCmd2 = stalkerCmd2.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+const isURLFinal2 = (cleanCmd2.startsWith('http://') || cleanCmd2.startsWith('https://'))
+    && !cleanCmd2.includes('localhost') && !cleanCmd2.includes('127.0.0.1');
+const uuidMatch2 = cleanCmd2.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+const uuid2 = uuidMatch2 ? uuidMatch2[1] : null;
+
+let resolvedUrl = null;
+const urlAge = now - (global.metaShield[key + '_urlTime'] || 0);
+
+if (isURLFinal2 && uuid2 && urlAge > 90000) {
+    console.log(`[META-SHIELD] URL stale (${Math.round(urlAge/1000)}s), refresh catálogo...`);
+    resolvedUrl = await refreshChannelUrl(configData, uuid2);
+    if (resolvedUrl) {
+        global.metaShield[key + '_urlTime'] = now;
+        console.log(`[META-SHIELD] ✅ URL refreshed: ${resolvedUrl.substring(0, 60)}...`);
+    } else {
+        console.log(`[META-SHIELD] ⚠️ refresh falhou, a usar URL antiga`);
+    }
+}
+
+if (!resolvedUrl) {
+    try {
+        resolvedUrl = await resolveRealUrl();
+    } catch(e) {
+        console.error(`[META-SHIELD] Erro: ${e.message}`);
+    }
+}
+
+if (resolvedUrl) {
+    global.metaShield[key + '_real'] = resolvedUrl;
+    if (!global.metaShield[key + '_urlTime']) global.metaShield[key + '_urlTime'] = now;
+    console.log(`[META-SHIELD] URL real guardado: ${resolvedUrl.substring(0, 70)}...`);
+}
+
+const fakeTs = Buffer.alloc(188, 0);
+fakeTs[0] = 0x47;
+res.writeHead(200, {
+    'Content-Type': 'video/mp2t',
+    'Content-Length': fakeTs.length,
+    'Connection': 'close'
+});
+res.end(fakeTs);
  });
 // Limpeza do metaShield a cada minuto
 setInterval(() => {
