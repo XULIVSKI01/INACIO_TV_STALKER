@@ -53,74 +53,6 @@ function rememberConfig(configB64) {
         global.recentConfigs.delete(first);
     }
 }
-
-const watchdogTimers = new Map();
-
-function buildPortalUrl(api, params) {
-    const u = new URL(String(api || "").trim());
-    for (const [k, v] of Object.entries(params)) {
-        if (v === undefined || v === null || v === "") continue;
-        u.searchParams.set(k, String(v));
-    }
-    return u.toString();
-}
-
-async function touchWatchdog(list) {
-    try {
-        const auth = await engine.authenticate(list, list.proxy);
-        if (!auth || !auth.api || !auth.token) {
-            console.warn(`[WATCHDOG] sem auth ${list && list.url}`);
-            return;
-        }
-        const url = buildPortalUrl(auth.api, {
-            type: "watchdog",
-            action: "get_events",
-            cur_play_type: "1",
-            event_active_id: "0",
-            init: "0",
-            sn: auth.authData.sn || "",
-            token: auth.token,
-            JsHttpRequest: "1-0"
-        });
-        const res = await axios.get(url, engine.getAxiosOpts(list, {
-            headers: auth.authData.headers,
-            timeout: 4000
-        }));
-        const newToken = res.data?.js?.token;
-        if (newToken && newToken !== auth.token) {
-            auth.token = newToken;
-            auth.authData.headers.Authorization = `Bearer ${newToken}`;
-            if (auth.authData.headers.Cookie) {
-                auth.authData.headers.Cookie = auth.authData.headers.Cookie
-                    .replace(/token=[^;]+/, `token=${newToken}`)
-                    .replace(/access_token=[^;]+/, `access_token=${newToken}`);
-            }
-        }
-        console.log(`[WATCHDOG] ok ${list.name || list.url}`);
-    } catch (e) {
-        console.warn(`[WATCHDOG] ${e.message} portal=${list && list.url}`);
-    }
-}
-
-function armWatchdog(list) {
-    const key = `\( {list.url}| \){(list.mac || "").toUpperCase()}`;
-    let slot = watchdogTimers.get(key);
-    if (!slot) {
-        const tick = () => {
-            touchWatchdog(list).catch((e) => console.warn(`[WATCHDOG] ${e.message}`));
-        };
-        tick();
-        slot = { interval: setInterval(tick, 25 * 1000), stop: null };
-        watchdogTimers.set(key, slot);
-    }
-    if (slot.stop) clearTimeout(slot.stop);
-    slot.stop = setTimeout(() => {
-        clearInterval(slot.interval);
-        watchdogTimers.delete(key);
-        console.log(`[WATCHDOG] parado ${key}`);
-    }, 15 * 60 * 1000);
-} 
-
 /*
 // Um único envio de get_events (mantém sessão viva)
 async function sendKeepAlive(list) {
@@ -568,382 +500,102 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
+// ===== METADATA SHIELD (HLS 60s OTIMIZADO PARA TIZEN) =====
+app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
+    const { config, listIdx } = req.params;
+    let { channelId } = req.params;
+    
+    if (channelId.endsWith('.m3u8')) {
+        channelId = channelId.replace('.m3u8', '');
+    }
 
-function parseTvCmd(channelId) {
-    let stalkerCmd = channelId || "";
-    try { stalkerCmd = decodeURIComponent(channelId); } catch (e) {}
+    const lists = addon.parseConfig(config);
+    const configData = lists[listIdx];
+    if (!configData) return res.status(400).end();
+
+    const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    const idMatch = cleanCmd.match(/\/ch\/(\d+)/i);
-    const cmds = [];
-    if (cleanCmd) cmds.push(cleanCmd);
-    if (stalkerCmd && stalkerCmd !== cleanCmd) cmds.push(stalkerCmd);
-    if (idMatch) cmds.push(idMatch[1]);
-    return { stalkerCmd, cacheKey: idMatch ? idMatch[1] : cleanCmd, cmds };
-}
+    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
-const MAG_UA = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
+    // ✅ CACHE DO LINK (Guarda o link durante 90 segundos para não bloquear o portal)
+    if (!global.hlsCache) global.hlsCache = {};
+    const now = Date.now();
+    let freshUrl = null;
 
-async function freshDirectUrl(configData, cmds, cacheKey) {
-    if (!global.directTokens) global.directTokens = {};
-    const hit = global.directTokens[cacheKey];
-    if (hit && hit.url && Date.now() - hit.at < 30000) return hit.url;
-    if (hit && hit.pending) return hit.pending;
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+        freshUrl = global.hlsCache[uuid].url;
+    }
 
-    let done, fail;
-    const pending = new Promise((resolve, reject) => { done = resolve; fail = reject; });
-    global.directTokens[cacheKey] = { pending, at: Date.now(), url: hit && hit.url };
-
-    (async () => {
+    if (!freshUrl) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
-            if (!auth || !auth.api) throw new Error("sem auth");
-            // ✅ Tenta libertar o slot antigo no portal antes de pedir novo token
-try {
-    const stopUrl = buildPortalUrl(auth.api, {
-        type: "itv",
-        action: "stop_stream",
-        cmd: cmds[0] || "",
-        sn: auth.authData.sn || "",
-        token: auth.token,
-        JsHttpRequest: "1-0"
-    });
-    await axios.get(stopUrl, engine.getAxiosOpts(configData, {
-        headers: auth.authData.headers,
-        timeout: 2000
-    })).catch(() => {});
-} catch (e) {}
-            let url = null;
-            for (const cmd of cmds) {
-                const linkUrl = buildPortalUrl(auth.api, {
-                    type: "itv",
-                    action: "create_link",
-                    cmd,
-                    sn: auth.authData.sn || "",
-                    token: auth.token,
-                    long_lived: "1",
-                    JsHttpRequest: "1-0"
-                });
-                try {
-                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, {
-                        headers: auth.authData.headers,
-                        timeout: 5000
-                    }));
-                    url = extractUrlFix(linkRes.data?.js);
-                    if (url) break;
-                } catch (e) {}
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(uuid)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                let linkRes;
+                try { linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 })); } catch(e) { linkRes = {}; }
+                
+                let url = extractUrlFix(linkRes.data?.js);
+                if (!url) {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+                    for (let p = 1; p <= 30; p++) {
+                        const q = `type=itv&action=get_ordered_list&p=${p}&JsHttpRequest=1-0`;
+                        const r = await axios.get(`${auth.api}${q}`, opts);
+                        const items = r.data?.js?.data || r.data?.js || [];
+                        const found = items.find(i => String(i.id) === uuid || String(i.cmd || "").includes(uuid));
+                        if (found && found.cmd) { url = found.cmd; break; }
+                    }
+                }
+                
+                if (url) {
+                    freshUrl = url.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    if (freshUrl.includes('localhost') || freshUrl.includes('127.0.0.1')) {
+                        let base = configData.url.trim();
+                        if (base.endsWith('/c/')) base = base.slice(0, -3);
+                        if (base.endsWith('/')) base = base.slice(0, -1);
+                        freshUrl = freshUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
+                    }
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                }
             }
-            if (!url) throw new Error("sem link");
-            let fresh = String(url).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-            fresh = fresh.replace(/[\s\t\r\n]+/g, "");
-            if (fresh.includes("localhost") || fresh.includes("127.0.0.1")) {
-                let base = configData.url.trim().replace(/\/c\/?$/, "").replace(/\/$/, "");
-                fresh = fresh.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-            }
-            global.directTokens[cacheKey] = { url: fresh, at: Date.now() };
-            console.log("[HLS] token novo");
-            done(fresh);
-        } catch (e) {
-            delete global.directTokens[cacheKey];
-            fail(e);
-        }
-    })();
-
-    return pending;
-}
-
-async function readHead(url) {
-    const res = await axios.get(url, {
-        timeout: 4000,
-        responseType: "stream",
-        validateStatus: () => true,
-        headers: { "User-Agent": MAG_UA, Range: "bytes=0-600" }
-    });
-    const stream = res.data;
-    if (!stream || typeof stream.on !== "function") return "";
-    const buf = await new Promise((resolve) => {
-        const chunks = [];
-        const finish = () => { try { stream.destroy(); } catch (e) {} resolve(Buffer.concat(chunks)); };
-        const t = setTimeout(finish, 1500);
-        stream.on("data", (d) => {
-            chunks.push(Buffer.from(d));
-            if (Buffer.concat(chunks).length >= 350) { clearTimeout(t); finish(); }
-        });
-        stream.on("end", () => { clearTimeout(t); finish(); });
-        stream.on("error", () => { clearTimeout(t); finish(); });
-    });
-    return buf.slice(0, 350).toString("utf8");
-}
-
-function hlsCandidates(raw) {
-    const u = new URL(raw);
-    const path = u.pathname.replace(/\/$/, "");
-    const origin = `${u.protocol}//${u.host}`;
-    const q = u.search || "";
-    return [
-        `${origin}${path}.m3u8${q}`,
-        `${origin}${path}/index.m3u8${q}`,
-        `${origin}${path}/mono.m3u8${q}`
-    ];
-}
-
-async function findHls(raw) {
-    const found = await Promise.all(hlsCandidates(raw).map(async (url) => {
-        try {
-            const head = await readHead(url);
-            if (head.includes("#EXTM3U")) return url;
-        } catch (e) {}
-        return null;
-    }));
-    return found.find(Boolean) || null;
-}
-
-function absolutizePlaylist(text, baseUrl) {
-    const lines = String(text).split(/\r?\n/);
-    const out = [];
-    for (const line of lines) {
-        const t = line.trim();
-        if (!t) continue;
-        if (t.startsWith("#")) {
-            out.push(t.replace(/URI="([^"]+)"/g, (m, uri) => {
-                if (/^https?:/i.test(uri)) return `URI="${uri}"`;
-                try { return `URI="${new URL(uri, baseUrl).toString()}"`; } catch (e) { return m; }
-            }));
-            continue;
-        }
-        if (/^https?:/i.test(t)) out.push(t);
-        else {
-            try { out.push(new URL(t, baseUrl).toString()); } catch (e) { out.push(t); }
-        }
+        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
     }
-    return out.join("\n") + "\n";
-}
 
-async function loadMediaPlaylist(hlsUrl) {
-    const headers = { "User-Agent": MAG_UA };
-    let text = (await axios.get(hlsUrl, { timeout: 5000, responseType: "text", maxContentLength: 400000, headers })).data;
-    if (String(text).includes("#EXT-X-STREAM-INF")) {
-        const lines = String(text).split(/\r?\n/);
-        let variant = null;
-        for (let i = 0; i < lines.length; i++) {
-            if (!lines[i].includes("#EXT-X-STREAM-INF")) continue;
-            for (let j = i + 1; j < lines.length; j++) {
-                const t = lines[j].trim();
-                if (t && !t.startsWith("#")) { variant = t; break; }
-            }
-            break;
-        }
-        if (variant) {
-            const abs = new URL(variant, hlsUrl).toString();
-            text = (await axios.get(abs, { timeout: 5000, responseType: "text", maxContentLength: 400000, headers })).data;
-            return absolutizePlaylist(text, abs);
-        }
-    }
-    return absolutizePlaylist(text, hlsUrl);
-}
-
-function buildByterange(fresh, seq) {
-    const BYTES = 2000000;
-    let m3u8 = `#EXTM3U
-#EXT-X-VERSION:4
-#EXT-X-TARGETDURATION:4
-#EXT-X-MEDIA-SEQUENCE:${seq}
-#EXT-X-INDEPENDENT-SEGMENTS
-`;
-    for (let i = seq; i < seq + 8; i++) {
-        const u = new URL(fresh);
-        u.searchParams.set("_s", String(i));
-        if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
-        m3u8 += `#EXTINF:4.0,\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
-    }
-    return m3u8;
-}
-
-app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
-    const { config, listIdx } = req.params;
-    let { channelId } = req.params;
-    if (channelId.endsWith(".m3u8")) channelId = channelId.replace(/\.m3u8$/i, "");
-
-    const lists = addon.parseConfig(config);
-    const configData = lists[listIdx];
-    if (!configData) return res.status(400).end();
-    armWatchdog(configData);
-
-    const { cmds, cacheKey } = parseTvCmd(channelId);
-    if (!global.hlsStart) global.hlsStart = {};
-    if (!global.hlsStart[cacheKey]) global.hlsStart[cacheKey] = Date.now();
-    const seq = Math.floor((Date.now() - global.hlsStart[cacheKey]) / 4000);
+    if (!freshUrl) return res.status(502).send("Sem link");
 
     try {
-        const fresh = await freshDirectUrl(configData, cmds, cacheKey);
-        if (!global.streamKind) global.streamKind = {};
-        if (!global.streamKind[cacheKey] || Date.now() - global.streamKind[cacheKey].at > 360000) {
-            const hlsUrl = await findHls(fresh);
-            global.streamKind[cacheKey] = { hls: !!hlsUrl, suffix: hlsUrl, at: Date.now() };
-            console.log(hlsUrl ? "[PLAY] playlist HLS real" : "[PLAY] sem HLS, byterange");
-        }
-
-        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-        res.setHeader("Access-Control-Allow-Origin", "*");
-
-        if (global.streamKind[cacheKey].hls) {
-            const u = new URL(fresh);
-            const path = u.pathname.replace(/\/$/, "");
-            const mediaUrl = global.streamKind[cacheKey].suffix || `${u.protocol}//${u.host}${path}/index.m3u8${u.search || ""}`;
-            const body = await loadMediaPlaylist(mediaUrl);
-            console.log(`[PLAY] hls seq=${seq}`);
-            res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-            return res.send(body);
-        }
-
-        console.log(`[PLAY] byterange seq=${seq}`);
-        res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-        return res.send(buildByterange(fresh, seq));
-    } catch (e) {
-        console.log(`[PLAY] Erro: ${e.message}`);
-        if (!res.headersSent) return res.status(502).send("Sem link");
-    }
-}); 
-
-/*
-function parseTvCmd(channelId) {
-    let stalkerCmd = channelId || "";
-    try { stalkerCmd = decodeURIComponent(channelId); } catch (e) {}
-    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    const idMatch = cleanCmd.match(/\/ch\/(\d+)/i);
-    const cmds = [];
-    if (cleanCmd) cmds.push(cleanCmd);
-    if (stalkerCmd && stalkerCmd !== cleanCmd) cmds.push(stalkerCmd);
-    if (idMatch) cmds.push(idMatch[1]);
-    return { stalkerCmd, cacheKey: idMatch ? idMatch[1] : cleanCmd, cmds };
-}
-
-async function freshDirectUrl(configData, cmds, cacheKey) {
-    if (!global.directTokens) global.directTokens = {};
-    const hit = global.directTokens[cacheKey];
-    
-    // ✅ CACHE DE 10 SEGUNDOS
-    if (hit && hit.url && Date.now() - hit.at < 10000) return hit.url;
-    if (hit && hit.pending) return hit.pending;
-
-    const pending = (async () => {
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (!auth || !auth.api) throw new Error("sem auth");
-        let url = null;
-        for (const cmd of cmds) {
-            const linkUrl = buildPortalUrl(auth.api, {
-                type: "itv",
-                action: "create_link",
-                cmd,
-                sn: auth.authData.sn || "",
-                token: auth.token,
-                long_lived: "1",
-                JsHttpRequest: "1-0"
-            });
-            try {
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, {
-                    headers: auth.authData.headers,
-                    timeout: 5000
-                }));
-                url = extractUrlFix(linkRes.data?.js);
-                if (url) break;
-            } catch (e) {}
-        }
-        if (!url) throw new Error("sem link");
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
         
-        let fresh = String(url).trim().replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-        fresh = fresh.replace(/[\s\t\r\n]+/g, "");
+        // ✅ RELÓGIO MATEMÁTICO (Baseado no tempo real desde o início)
+        if (!global.hlsStartTime) global.hlsStartTime = {};
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
         
-        if (fresh.includes("localhost") || fresh.includes("127.0.0.1")) {
-            let base = configData.url.trim().replace(/\/c\/?$/, "").replace(/\/$/, "");
-            fresh = fresh.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, base);
-        }
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
         
-        global.directTokens[cacheKey] = { url: fresh, at: Date.now() };
-        console.log("[GO] token novo");
-        return fresh;
-    })();
+        // ✅ SEGMENTOS DE 60 SEGUNDOS (Tizen adora isto, não faz micro-congelamentos)
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-    global.directTokens[cacheKey] = { pending, at: Date.now(), url: hit && hit.url };
-    try {
-        return await pending;
-    } catch (e) {
-        delete global.directTokens[cacheKey];
-        throw e;
-    }
-}
-
-app.get("/go/:config/:listIdx/:channelId/:seg", async (req, res) => {
-    const lists = addon.parseConfig(req.params.config);
-    const configData = lists[req.params.listIdx];
-    if (!configData) return res.status(400).end();
-    armWatchdog(configData);
-    const { cmds, cacheKey } = parseTvCmd(req.params.channelId);
-    console.log(`[GO] seg=${req.params.seg}`);
-    try {
-        const fresh = await freshDirectUrl(configData, cmds, cacheKey);
-        res.set("Cache-Control", "no-store");
-        res.set("Access-Control-Allow-Origin", "*");
-        return res.redirect(302, fresh);
-    } catch (e) {
-        console.log(`[GO] Erro: ${e.message}`);
-        return res.status(502).end();
-    }
-});
-
-// ✅ Adiciona suporte HEAD para a TV não bloquear o link
-app.head("/meta/:config/:listIdx/:channelId", (req, res) => {
-    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.status(200).end();
-});
-
-app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
-    const { config, listIdx } = req.params;
-    let { channelId } = req.params;
-    if (channelId.endsWith(".m3u8")) channelId = channelId.replace(/\.m3u8$/i, "");
-
-    const lists = addon.parseConfig(config);
-    const configData = lists[listIdx];
-    if (!configData) return res.status(400).end();
-    armWatchdog(configData);
-
-    const { stalkerCmd, cacheKey } = parseTvCmd(channelId);
-    if (!global.hlsStart) global.hlsStart = {};
-    if (!global.hlsStart[cacheKey]) global.hlsStart[cacheKey] = Date.now();
-
-    // ✅ SEGMENTOS DE 10 SEGUNDOS
-    const SEG = 10;
-    const seq = Math.floor((Date.now() - global.hlsStart[cacheKey]) / (SEG * 1000));
-
-    console.log(`[PLAY] seq=${seq}`);
-    
-    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-    const host = req.headers["x-forwarded-host"] || req.headers.host;
-    
-    // ✅ CORREÇÃO DO BASE DA URL
-    const base = `${proto}://${host}`;
-
-    let m3u8 = `#EXTM3U
+        // ✅ SEM DISCONTINUITY (Mantém o buffer vivo)
+        const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:${SEG}
-#EXT-X-MEDIA-SEQUENCE:${seq}
+#EXT-X-TARGETDURATION:60
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-`;
-
-    // ✅ SÓ PEDIMOS 2 SEGMENTOS DE CADA VEZ
-    for (let i = seq; i < seq + 2; i++) {
-        if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
-        // ✅ CORREÇÃO DAS CHAVETAS ${}
-        const u = `\( {base}/go/ \){encodeURIComponent(config)}/\( {listIdx}/ \){encodeURIComponent(stalkerCmd)}/${i}.ts`;
-        m3u8 += `#EXTINF:${SEG}.0,\n${u}\n`;
+#EXTINF:60.0,
+${freshUrl}`;
+        
+        res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS-SHIELD] Erro: ${e.message}`);
+        if (!res.headersSent) res.status(500).end();
     }
-
-    res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.send(m3u8);
 });
-*/
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
 // ===== METADATA SHIELD: responde ao metadata probe do Tizen sem tocar no portal =====
