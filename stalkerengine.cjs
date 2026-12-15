@@ -116,6 +116,12 @@ for (const path of classicPaths) {
 // 2. CRIAÇÃO DE LINK (create_link unificado)
 // ============================================================
 async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
+    // ✅ Se cmd já é URL final, retornar directamente sem create_link
+    if ((stalkerCmd.startsWith('http://') || stalkerCmd.startsWith('https://'))
+    && !stalkerCmd.includes('localhost') && !stalkerCmd.includes('127.0.0.1')) {
+    console.log(`[LINK] Cmd já é URL final — sem create_link`);
+    return stalkerCmd;
+}
     const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
     const seriesParam = sNum ? `&series=${sNum}` : '';
     const chCheck = type === "tv" ? "&force_ch_link_check=1" : "";
