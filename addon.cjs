@@ -749,3 +749,4 @@ async getStreams(type, id, configBase64, host) {
 };
 
 module.exports = addon;
+
