@@ -501,18 +501,36 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-// ===== METADATA SHIELD (v3 — refresh em "1º pedido") =====
-if (!global.refreshLocks) global.refreshLocks = {};
-
-async function getRefreshLocked(key, configData, uuid) {
-    if (global.refreshLocks[key]) return global.refreshLocks[key];
-    const promise = refreshChannelUrl(configData, uuid)
-        .then(url => { delete global.refreshLocks[key]; return url; })
-        .catch(e => { delete global.refreshLocks[key]; console.log(`[REFRESH] Erro: ${e.message}`); return null; });
-    global.refreshLocks[key] = promise;
-    return promise;
+// ============ REFRESH DO CATÁLOGO (para my-i10) ============
+async function refreshChannelUrl(configData, uuid) {
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (!auth) return null;
+        const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
+        
+        const promises = [];
+        for (let p = 1; p <= 5; p++) {
+            promises.push(
+                axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts)
+                    .then(r => r.data?.js?.data || r.data?.js || [])
+                    .catch(() => [])
+            );
+        }
+        const results = await Promise.all(promises);
+        
+        for (const items of results) {
+            const found = items.find(i => String(i.cmd || "").includes(uuid));
+            if (found && found.cmd) {
+                const url = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                console.log(`[REFRESH] URL nova encontrada`);
+                return url;
+            }
+        }
+    } catch(e) { console.log(`[REFRESH] Erro: ${e.message}`); }
+    return null;
 }
 
+// ============ ROTA /meta/ — HÍBRIDA ============
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx, channelId } = req.params;
     const type = req.query.type || 'tv';
@@ -520,131 +538,100 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
-    const key = `${config.slice(0,20)}_${channelId}`;
-    if (!global.metaShield) global.metaShield = {};
-    const now = Date.now();
-
-    // Log de cada request para ver se Tizen retenta após 2min
-    if (!global.reqCount) global.reqCount = {};
-    global.reqCount[key] = (global.reqCount[key] || 0) + 1;
-    console.log(`[META-SHIELD] Req #${global.reqCount[key]} (${new Date(now).toISOString().substr(11,12)})`);
-
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    
+    // Deteção: URL final sem localhost + tem /play/link/ (padrão my-i10)
+    const isURLFinal = (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
+        && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1');
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : null;
+    const key = `${config.slice(0,20)}_${channelId}`;
+    const now = Date.now();
 
-    // === VLC/MPV (não-Tizen) ===
-    const ua = (req.headers['user-agent'] || '').toLowerCase();
-    if (/vlc|mpv/i.test(ua)) {
-        if (global.metaShield[key + '_real'] && now - global.metaShield[key] < 60000) {
-            return res.redirect(302, global.metaShield[key + '_real']);
-        }
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                const url = extractUrlFix(linkRes.data?.js);
-                if (url) {
-                    global.metaShield[key] = now;
-                    global.metaShield[key + '_real'] = url;
-                    return res.redirect(302, url);
-                }
+    // ============ CAMINHO 1: my-i10 (HLS + refresh) ============
+    if (isURLFinal && uuid) {
+        if (!global.hlsUrlCache) global.hlsUrlCache = {};
+        const cache = global.hlsUrlCache[key];
+        let url = null;
+        
+        if (cache && cache.url && (now - cache.at) < 90000) {
+            url = cache.url;
+        } else {
+            console.log(`[HLS] Refresh catálogo para ${uuid.substring(0, 8)}...`);
+            url = await refreshChannelUrl(configData, uuid);
+            if (url) {
+                global.hlsUrlCache[key] = { url, at: now };
+                console.log(`[HLS] ✅ URL fresh`);
+            } else if (cache && cache.url) {
+                url = cache.url;
+                console.log(`[HLS] ⚠️ Refresh falhou, usar URL antiga`);
             }
-        } catch(e) {}
-        return res.status(500).end();
+        }
+        
+        if (!url) return res.status(502).send("Sem link");
+
+        if (!global.hlsStart) global.hlsStart = {};
+        if (!global.hlsStart[key]) global.hlsStart[key] = now;
+        const seq = Math.floor((now - global.hlsStart[key]) / 4000);
+        
+        const BYTES = 2000000;
+        let m3u8 = `#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:${seq}
+#EXT-X-INDEPENDENT-SEGMENTS
+`;
+        for (let i = seq; i < seq + 8; i++) {
+            const u = new URL(url);
+            u.searchParams.set("_s", String(i));
+            if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+            m3u8 += `#EXTINF:4.0,\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
+        }
+        
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        console.log(`[HLS] seq=${seq} → my-i10`);
+        return res.send(m3u8);
     }
 
-    // === 2º+ pedido dentro de 60s (ciclo Tizen) ===
+    // ============ CAMINHO 2: tit4nium / fenixtv (Fake TS + 1 redirect) ============
     if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
         const redirectCount = global.metaShield[key + '_redirects'] || 0;
         const realUrl = global.metaShield[key + '_real'];
-        const urlTime = global.metaShield[key + '_urlTime'] || 0;
-        const urlAge = urlTime > 0 ? (now - urlTime) : 0;
-
-        // Se URL ficou stale durante o ciclo (raro, mas acontece), refresh imediato
-        if (urlAge > 90000 && uuid && redirectCount < 3) {
-            console.log(`[META-SHIELD] URL stale (${Math.round(urlAge/1000)}s) → refresh IMEDIATO...`);
-            try {
-                const freshUrl = await getRefreshLocked(key, configData, uuid);
-                if (freshUrl) {
-                    global.metaShield[key + '_real'] = freshUrl;
-                    global.metaShield[key + '_urlTime'] = now;
-                    global.metaShield[key + '_redirects'] = 0;
-                    console.log(`[META-SHIELD] ✅ Refresh IMEDIATO OK`);
-                    return res.redirect(302, freshUrl);
-                }
-            } catch(e) { console.log(`[META-SHIELD] refresh erro: ${e.message}`); }
-        }
-
-        if (redirectCount < 3 && realUrl) {
+        
+        // ✅ SÓ 1 redirect (volta ao que funcionava)
+        if (redirectCount < 1 && realUrl) {
             global.metaShield[key + '_redirects'] = redirectCount + 1;
-            console.log(`[META-SHIELD] Redirecionar #${redirectCount + 1} → portal`);
+            console.log(`[META-SHIELD] Redirecionar #1 → portal`);
             return res.redirect(302, realUrl);
         }
-
-        console.log(`[META-SHIELD] Tizen insistiu (${redirectCount + 1}º) → fake TS`);
+        
+        console.log(`[META-SHIELD] Tizen insistiu → fake TS`);
         const fakeTs = Buffer.alloc(188, 0);
         fakeTs[0] = 0x47;
         res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
         return res.end(fakeTs);
     }
 
-    // === 1º pedido (novo ciclo) ===
-    const prevUrlTime = global.metaShield[key + '_urlTime'] || 0;
-    const prevUrlAge = prevUrlTime > 0 ? (now - prevUrlTime) : 0;
-
+    // 1º pedido (metadata probe) — chama create_link para tit4nium
     global.metaShield[key] = now;
     global.metaShield[key + '_redirects'] = 0;
-
-    let url = null;
-    const isURLFinal = (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
-        && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1');
-
-    if (isURLFinal) {
-        // ✅ Chave do fix: se URL anterior tem > 90s, refresh AGORA (não await background)
-        if (prevUrlAge > 90000 && uuid) {
-            console.log(`[META-SHIELD] URL stale (${Math.round(prevUrlAge/1000)}s) → refresh catálogo...`);
-            try {
-                const freshUrl = await getRefreshLocked(key, configData, uuid);
-                if (freshUrl) {
-                    url = freshUrl;
-                    console.log(`[META-SHIELD] ✅ URL refreshed: ${freshUrl.substring(0, 60)}...`);
-                } else {
-                    url = cleanCmd;
-                    console.log(`[META-SHIELD] ⚠️ Refresh falhou, usar URL antiga`);
-                }
-            } catch(e) {
-                url = cleanCmd;
-                console.log(`[META-SHIELD] Refresh erro: ${e.message}`);
+    
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (auth) {
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+            const url = extractUrlFix(linkRes.data?.js);
+            if (url) {
+                global.metaShield[key + '_real'] = url;
+                console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
             }
-        } else {
-            url = cleanCmd;
-            console.log(`[META-SHIELD] URL final detectado (sem create_link)`);
         }
-        global.metaShield[key + '_urlTime'] = now;
-    } else {
-        // tit4nium / fenixtv: create_link (URL sempre fresco)
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                url = extractUrlFix(linkRes.data?.js);
-                if (url) {
-                    global.metaShield[key + '_urlTime'] = now;
-                    console.log(`[META-SHIELD] tit4nium create_link OK: ${url.substring(0, 60)}...`);
-                }
-            }
-        } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
-    }
-
-    if (url) {
-        global.metaShield[key + '_real'] = url;
-        console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
-    }
-
+    } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
+    
     const fakeTs = Buffer.alloc(188, 0);
     fakeTs[0] = 0x47;
     res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
