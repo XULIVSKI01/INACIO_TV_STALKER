@@ -500,7 +500,7 @@ function updateMasterCheckbox(groupId) {
 });
 
 // Rotas do Stremio
-
+/*
 // ============ REFRESH EM BACKGROUND ============
 if (!global.refreshPending) global.refreshPending = {};
 
@@ -653,8 +653,8 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
     return res.end(fakeTs);
 });
+*/
 
-/*
 async function refreshChannelUrl(configData, uuid) {
     try {
         const auth = await engine.authenticate(configData, configData.proxy);
@@ -826,7 +826,7 @@ setInterval(() => {
         }
     });
 }, 60000);
-*/            
+            
 
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
