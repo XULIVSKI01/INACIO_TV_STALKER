@@ -585,8 +585,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 #EXT-X-MEDIA-SEQUENCE:${seq}
 #EXT-X-INDEPENDENT-SEGMENTS
 `;
-        const baseTime = now - (seq + 8) * 4000;  // tempo do início desta playlist
-
+        const baseTime = global.hlsStart[key];  // referência fixa: início do stream
 for (let i = seq; i < seq + 8; i++) {
     const u = new URL(url);
     u.searchParams.set("_s", String(i));
