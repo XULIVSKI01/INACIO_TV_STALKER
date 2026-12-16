@@ -547,6 +547,9 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : null;
     const key = `${config.slice(0,20)}_${channelId}`;
+    if (!global.metaShield) global.metaShield = {};
+    if (!global.hlsUrlCache) global.hlsUrlCache = {};
+    if (!global.hlsStart) global.hlsStart = {};
     const now = Date.now();
 
     // ============ CAMINHO 1: my-i10 (HLS + refresh) ============
