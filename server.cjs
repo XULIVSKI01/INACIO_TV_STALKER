@@ -549,54 +549,29 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const key = `${config.slice(0,20)}_${channelId}`;
     const now = Date.now();
 
-    // ✅ NOVO: inicializações no topo (evita crash "Cannot read properties of undefined")
-    if (!global.metaShield) global.metaShield = {};
-    if (!global.hlsUrlCache) global.hlsUrlCache = {};
-    if (!global.hlsStart) global.hlsStart = {};
-    if (!global.refreshLocks) global.refreshLocks = {};
-
-    // ============ CAMINHO 1: my-i10 (HLS + refresh em background) ============
+    // ============ CAMINHO 1: my-i10 (HLS + refresh) ============
     if (isURLFinal && uuid) {
+        if (!global.hlsUrlCache) global.hlsUrlCache = {};
         const cache = global.hlsUrlCache[key];
         let url = null;
         
-        // ✅ ALTERAÇÃO 1: refresh em BACKGROUND (não bloqueia o handler)
         if (cache && cache.url && (now - cache.at) < 90000) {
-            // Cache ainda válido → usa directo
             url = cache.url;
-        } else if (cache && cache.url) {
-            // Cache expirou mas URL ainda tem ~30s de vida (TTL 120s)
-            // → usa JÁ + dispara refresh em background
-            url = cache.url;
-            if (!global.refreshLocks[key]) {
-                console.log(`[HLS] Refresh em background para ${uuid.substring(0, 8)}...`);
-                global.refreshLocks[key] = refreshChannelUrl(configData, uuid)
-                    .then(newUrl => {
-                        if (newUrl) {
-                            global.hlsUrlCache[key] = { url: newUrl, at: Date.now() };
-                            console.log(`[HLS] ✅ Background refresh OK`);
-                        } else {
-                            console.log(`[HLS] ⚠️ Background refresh: sem URL`);
-                        }
-                        delete global.refreshLocks[key];
-                    })
-                    .catch(e => {
-                        console.log(`[HLS] Background refresh erro: ${e.message}`);
-                        delete global.refreshLocks[key];
-                    });
-            }
         } else {
-            // Primeira vez sem cache: tem de esperar (raro)
-            console.log(`[HLS] Refresh inicial para ${uuid.substring(0, 8)}...`);
+            console.log(`[HLS] Refresh catálogo para ${uuid.substring(0, 8)}...`);
             url = await refreshChannelUrl(configData, uuid);
             if (url) {
                 global.hlsUrlCache[key] = { url, at: now };
                 console.log(`[HLS] ✅ URL fresh`);
+            } else if (cache && cache.url) {
+                url = cache.url;
+                console.log(`[HLS] ⚠️ Refresh falhou, usar URL antiga`);
             }
         }
         
         if (!url) return res.status(502).send("Sem link");
 
+        if (!global.hlsStart) global.hlsStart = {};
         if (!global.hlsStart[key]) global.hlsStart[key] = now;
         const seq = Math.floor((now - global.hlsStart[key]) / 4000);
         
@@ -607,13 +582,11 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 #EXT-X-MEDIA-SEQUENCE:${seq}
 #EXT-X-INDEPENDENT-SEGMENTS
 `;
-
-        // ✅ ALTERAÇÃO 2: PROGRAM-DATE-TIME consistente + SEM DISCONTINUITY
         for (let i = seq; i < seq + 8; i++) {
             const u = new URL(url);
             u.searchParams.set("_s", String(i));
-            const segTime = new Date(global.hlsStart[key] + i * 4000).toISOString();
-            m3u8 += `#EXTINF:4.0,\n#EXT-X-PROGRAM-DATE-TIME:${segTime}\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
+            if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+            m3u8 += `#EXTINF:4.0,\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
         }
         
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
