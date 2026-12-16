@@ -588,7 +588,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         for (let i = seq; i < seq + 8; i++) {
             const u = new URL(url);
             u.searchParams.set("_s", String(i));
-            if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+           // if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
             m3u8 += `#EXTINF:4.0,\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
         }
         
