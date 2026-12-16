@@ -501,6 +501,160 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
+// ============ REFRESH EM BACKGROUND ============
+if (!global.refreshPending) global.refreshPending = {};
+
+async function refreshChannelUrl(configData, uuid) {
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (!auth) return null;
+        const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 });
+        
+        // Só páginas 1-5 (a maioria dos canais está aqui). Menos pressão no portal.
+        const promises = [];
+        for (let p = 1; p <= 5; p++) {
+            promises.push(
+                axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts)
+                    .then(r => r.data?.js?.data || r.data?.js || [])
+                    .catch(() => [])
+            );
+        }
+        const results = await Promise.all(promises);
+        
+        for (const items of results) {
+            const found = items.find(i => String(i.cmd || "").includes(uuid));
+            if (found && found.cmd) {
+                return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+            }
+        }
+    } catch(e) { console.log(`[REFRESH] Erro: ${e.message}`); }
+    return null;
+}
+
+function triggerBackgroundRefresh(key, configData, uuid) {
+    if (!uuid || global.refreshPending[key]) return;
+    global.refreshPending[key] = true;
+    refreshChannelUrl(configData, uuid).then(newUrl => {
+        global.refreshPending[key] = false;
+        if (newUrl) {
+            global.metaShield[key + '_real'] = newUrl;
+            global.metaShield[key + '_urlTime'] = Date.now();
+            global.metaShield[key + '_redirects'] = 0;   // ✅ permite novo ciclo de redirects
+            console.log(`[META-SHIELD] ✅ Background refresh OK (${newUrl.substring(0, 60)}...)`);
+        } else {
+            console.log(`[META-SHIELD] ⚠️ Background refresh: sem URL`);
+        }
+    }).catch(e => {
+        global.refreshPending[key] = false;
+        console.log(`[META-SHIELD] Background refresh erro: ${e.message}`);
+    });
+}
+
+// ============ ROTA /meta/ ============
+app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
+    const { config, listIdx, channelId } = req.params;
+    const type = req.query.type || 'tv';
+    const lists = addon.parseConfig(config);
+    const configData = lists[listIdx];
+    if (!configData) return res.status(400).end();
+
+    const key = `${config.slice(0,20)}_${channelId}`;
+    if (!global.metaShield) global.metaShield = {};
+    const now = Date.now();
+
+    // Extrair uuid (para refresh)
+    const stalkerCmd = decodeURIComponent(channelId);
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    const uuid = uuidMatch ? uuidMatch[1] : null;
+
+    // VLC/MPV → redirect directo
+    const ua = (req.headers['user-agent'] || '').toLowerCase();
+    if (/vlc|mpv/i.test(ua)) {
+        if (global.metaShield[key + '_real'] && now - global.metaShield[key] < 60000) {
+            return res.redirect(302, global.metaShield[key + '_real']);
+        }
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                const url = extractUrlFix(linkRes.data?.js);
+                if (url) {
+                    global.metaShield[key] = now;
+                    global.metaShield[key + '_real'] = url;
+                    return res.redirect(302, url);
+                }
+            }
+        } catch(e) {}
+        return res.status(500).end();
+    }
+
+    // === 2º+ pedido dentro de 60s (ciclo Tizen) ===
+    if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
+        const redirectCount = global.metaShield[key + '_redirects'] || 0;
+        const realUrl = global.metaShield[key + '_real'];
+        const urlTime = global.metaShield[key + '_urlTime'] || 0;
+        const urlAge = urlTime > 0 ? (now - urlTime) : 0;
+        
+        // ✅ Se URL está stale (>90s) → refresh em BACKGROUND (não bloqueia)
+        if (urlAge > 90000 && uuid) {
+            triggerBackgroundRefresh(key, configData, uuid);
+        }
+        
+        // ✅ Permitir até 3 redirects (para retries do Tizen)
+        if (redirectCount < 3 && realUrl) {
+            global.metaShield[key + '_redirects'] = redirectCount + 1;
+            console.log(`[META-SHIELD] Redirecionar #${redirectCount + 1} → portal`);
+            return res.redirect(302, realUrl);
+        }
+        
+        // Fallback fake TS
+        console.log(`[META-SHIELD] Tizen insistiu (${redirectCount + 1}º) → fake TS`);
+        const fakeTs = Buffer.alloc(188, 0);
+        fakeTs[0] = 0x47;
+        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
+        return res.end(fakeTs);
+    }
+
+    // === 1º pedido (novo ciclo) ===
+    global.metaShield[key] = now;
+    global.metaShield[key + '_redirects'] = 0;
+    
+    // Se é URL final do my-i10 → usar directamente
+    let url = null;
+    const isURLFinal = (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
+        && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1');
+    
+    if (isURLFinal) {
+        url = cleanCmd;
+        global.metaShield[key + '_urlTime'] = now;   // ✅ set urlTime!
+        console.log(`[META-SHIELD] URL final detectado (sem create_link)`);
+    } else {
+        // tit4nium → create_link (funciona)
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                url = extractUrlFix(linkRes.data?.js);
+                if (url) global.metaShield[key + '_urlTime'] = now;  // ✅ set urlTime
+            }
+        } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
+    }
+    
+    if (url) {
+        global.metaShield[key + '_real'] = url;
+        console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
+    }
+    
+    const fakeTs = Buffer.alloc(188, 0);
+    fakeTs[0] = 0x47;
+    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
+    return res.end(fakeTs);
+});
+
+/*
 async function refreshChannelUrl(configData, uuid) {
     try {
         const auth = await engine.authenticate(configData, configData.proxy);
@@ -672,7 +826,7 @@ setInterval(() => {
         }
     });
 }, 60000);
-            
+*/            
 
 /*
 //Este é o Meta onde tudo funciona as mil maravilhas.
