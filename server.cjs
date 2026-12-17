@@ -553,30 +553,45 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const now = Date.now();
 
     // ============ CAMINHO 1: my-i10 (HLS + refresh) ============
-    if (isURLFinal && uuid) {
-        if (!global.hlsUrlCache) global.hlsUrlCache = {};
-        const cache = global.hlsUrlCache[key];
-        let url = null;
+    if (cache && cache.url && (now - cache.at) < 90000) {
+    url = cache.url;
+} else if (cache && cache.url) {
+    // ✅ Cache expirou mas URL ainda tem ~30s de vida (TTL 120s)
+    // Serve JÁ + refresh em background (não bloqueia)
+    url = cache.url;
+    if (!global.refreshLocks) global.refreshLocks = {};
+    if (!global.refreshLocks[key]) {
+        console.log(`[HLS] Refresh em background para ${uuid.substring(0, 8)}...`);
+        global.refreshLocks[key] = refreshChannelUrl(configData, uuid)
+            .then(newUrl => {
+                if (newUrl) {
+                    global.hlsUrlCache[key] = { url: newUrl, at: Date.now() };
+                    console.log(`[HLS] ✅ Background refresh OK`);
+                } else {
+                    console.log(`[HLS] ⚠️ Background refresh: sem URL`);
+                }
+                delete global.refreshLocks[key];
+            })
+            .catch(e => {
+                console.log(`[HLS] Background refresh erro: ${e.message}`);
+                delete global.refreshLocks[key];
+            });
+    }
+} else {
+    console.log(`[HLS] Refresh inicial para ${uuid.substring(0, 8)}...`);
+    url = await refreshChannelUrl(configData, uuid);
+    if (url) {
+        global.hlsUrlCache[key] = { url, at: now };
+        console.log(`[HLS] ✅ URL fresh`);
+    }
+}
         
-        if (cache && cache.url && (now - cache.at) < 90000) {
-            url = cache.url;
-        } else {
-            console.log(`[HLS] Refresh catálogo para ${uuid.substring(0, 8)}...`);
-            url = await refreshChannelUrl(configData, uuid);
-            if (url) {
-                global.hlsUrlCache[key] = { url, at: now };
-                console.log(`[HLS] ✅ URL fresh`);
-            } else if (cache && cache.url) {
-                url = cache.url;
-                console.log(`[HLS] ⚠️ Refresh falhou, usar URL antiga`);
-            }
-        }
-        
-        if (!url) return res.status(502).send("Sem link");
-
-        if (!global.hlsStart) global.hlsStart = {};
-        if (!global.hlsStart[key]) global.hlsStart[key] = now;
-        const seq = Math.floor((now - global.hlsStart[key]) / 4000);
+        for (let i = seq; i < seq + 8; i++) {
+    const u = new URL(url);
+    u.searchParams.set("_s", String(i));
+    const segTime = new Date(global.hlsStart[key] + i * 4000).toISOString();
+    m3u8 += `#EXTINF:4.0,\n#EXT-X-PROGRAM-DATE-TIME:${segTime}\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
+}
         
         const BYTES = 2000000;
         let m3u8 = `#EXTM3U
@@ -600,6 +615,9 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     }
 
     // ============ CAMINHO 2: tit4nium / fenixtv (Fake TS + 1 redirect) ============
+
+    
+    
     if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
         const redirectCount = global.metaShield[key + '_redirects'] || 0;
         const realUrl = global.metaShield[key + '_real'];
