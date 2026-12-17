@@ -532,111 +532,94 @@ async function refreshChannelUrl(configData, uuid) {
 
 // ============ ROTA /meta/ — HÍBRIDA COM DETEÇÃO DE PLATAFORMA ============
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
-    const { config, listIdx, channelId } = req.params;
-    const type = req.query.type || 'tv';
+    const { config, listIdx } = req.params;
+    let { channelId } = req.params;
+    if (channelId.endsWith('.m3u8')) channelId = channelId.replace('.m3u8', '');
+    
     const lists = addon.parseConfig(config);
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
-    // ✅ NOVO: Deteção de plataforma
-    const ua = (req.headers['user-agent'] || '').toLowerCase();
-    const isTizen = /smart-tv|tizen|samsung/i.test(ua);
-    const isAndroid = /android/i.test(ua) && !isTizen;
-    const isVLC = /vlc|mpv/i.test(ua);
-
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    
     const isURLFinal = (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
         && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1');
-    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const uuid = uuidMatch ? uuidMatch[1] : null;
-    const key = `${config.slice(0,20)}_${channelId}`;
-    const now = Date.now();
+    // ✅ FALTAVA ISTO: deteção de plataforma + key + now + metaShield
+const ua = (req.headers['user-agent'] || '').toLowerCase();
+const isTizen = /smart-tv|tizen|samsung/i.test(ua);
+const isAndroid = /android/i.test(ua) && !isTizen;
+const isVLC = /vlc|mpv/i.test(ua);
+const key = `${config.slice(0,20)}_${channelId}`;
+const now = Date.now();
 
-    // ✅ Inicializações
-    if (!global.metaShield) global.metaShield = {};
-    if (!global.hlsUrlCache) global.hlsUrlCache = {};
-    if (!global.hlsStart) global.hlsStart = {};
-    if (!global.refreshLocks) global.refreshLocks = {};
-
-    //// ============ CAMINHO 1: my-i10 (HLS + refresh) ============
-if (isURLFinal && uuid) {
-    const cache = global.hlsUrlCache[key];
-    let url = null;
-    
-    if (cache && cache.url && (now - cache.at) < 90000) {
-        url = cache.url;
-    } else if (cache && cache.url) {
-        // ✅ BACKGROUND REFRESH (não bloqueia)
-        url = cache.url;
-        if (!global.refreshLocks) global.refreshLocks = {};
-        if (!global.refreshLocks[key]) {
-            console.log(`[HLS] Refresh em background para ${uuid.substring(0, 8)}...`);
-            global.refreshLocks[key] = refreshChannelUrl(configData, uuid)
-                .then(newUrl => {
-                    if (newUrl) {
-                        global.hlsUrlCache[key] = { url: newUrl, at: Date.now() };
-                        console.log(`[HLS] ✅ Background refresh OK`);
-                    } else {
-                        console.log(`[HLS] ⚠️ Background refresh: sem URL`);
+if (!global.metaShield) global.metaShield = {};
+if (!global.hlsCache) global.hlsCache = {};
+if (!global.hlsStartTime) global.hlsStartTime = {};
+    // ===== CAMINHO 1: my-i10 (URL final) =====
+    if (isURLFinal) {
+        // Aplica EXACTAMENTE o teu código de 60s
+        const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+        const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+        
+        if (!global.hlsCache) global.hlsCache = {};
+        let freshUrl = null;
+        
+        if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+            freshUrl = global.hlsCache[uuid].url;
+        }
+        
+        if (!freshUrl) {
+            try {
+                const auth = await engine.authenticate(configData, configData.proxy);
+                if (auth) {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+                    for (let p = 1; p <= 5; p++) {
+                        const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`;
+                        const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
+                        const items = r.data?.js?.data || r.data?.js || [];
+                        const found = items.find(i => String(i.cmd || "").includes(uuid));
+                        if (found && found.cmd) {
+                            freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                            global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                            console.log(`[HLS] ✅ URL fresh para my-i10`);
+                            break;
+                        }
                     }
-                    delete global.refreshLocks[key];
-                })
-                .catch(e => {
-                    console.log(`[HLS] Background refresh erro: ${e.message}`);
-                    delete global.refreshLocks[key];
-                });
+                }
+            } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
         }
-    } else {
-        console.log(`[HLS] Refresh inicial para ${uuid.substring(0, 8)}...`);
-        url = await refreshChannelUrl(configData, uuid);
-        if (url) {
-            global.hlsUrlCache[key] = { url, at: now };
-            console.log(`[HLS] ✅ URL fresh`);
-        }
-    }    
-
-        if (!global.hlsStart[key]) global.hlsStart[key] = now;
-        const seq = Math.floor((now - global.hlsStart[key]) / 4000);
         
-        const BYTES = 2000000;
+        if (!freshUrl) return res.status(502).send("Sem link");
+        
+        try {
+            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            
+            if (!global.hlsStartTime) global.hlsStartTime = {};
+            if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+            
+            const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+            const elapsedSeconds = Math.floor(elapsedMs / 1000);
+            const currentSeq = Math.floor(elapsedSeconds / 60);
+            const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-    // ✅ NOVO: detetar mudança de URL
-if (!global.lastUrlPerKey) global.lastUrlPerKey = {};
-if (!global.discontSeq) global.discontSeq = {};
-const prevUrl = global.lastUrlPerKey[key];
-const urlChanged = prevUrl && prevUrl !== url;
-if (urlChanged) {
-    global.discontSeq[key] = (global.discontSeq[key] || 0) + 1;
-}
-global.lastUrlPerKey[key] = url;
-const discontSeq = global.discontSeq[key] || 0;
-    
-        let m3u8 = `#EXTM3U
-#EXT-X-VERSION:4
-#EXT-X-TARGETDURATION:4
-#EXT-X-MEDIA-SEQUENCE:${seq}
-#EXT-X-DISCONTINUITY-SEQUENCE:${discontSeq}
+            const m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:60
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-`;
-
-        // ✅ ALTERAÇÃO 2: PDT consistente + sem DISCONTINUITY
-        for (let i = seq; i < seq + 8; i++) {
-    const u = new URL(url);
-    u.searchParams.set("_s", String(i));
-    const segTime = new Date(global.hlsStart[key] + i * 4000).toISOString();
-    if (urlChanged && i === seq) {
-        m3u8 += `#EXT-X-DISCONTINUITY\n`;
-    }
-    m3u8 += `#EXTINF:4.0,\n#EXT-X-PROGRAM-DATE-TIME:${segTime}\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
-}
-        
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        console.log(`[HLS] seq=${seq} discont=${discontSeq}${urlChanged ? ' (URL CHANGED)' : ''} → my-i10 (${isAndroid ? 'Android' : isTizen ? 'Tizen' : isVLC ? 'VLC' : 'outro'})`);
-        return res.send(m3u8);
+#EXTINF:60.0,
+${freshUrl}`;
+            
+            console.log(`[HLS] seq=${currentSeq} → my-i10`);
+            return res.send(m3u8);
+        } catch(e) {
+            console.log(`[HLS] Erro: ${e.message}`);
+            if (!res.headersSent) return res.status(500).end();
+        }
     }
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
