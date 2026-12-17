@@ -501,7 +501,6 @@ function updateMasterCheckbox(groupId) {
 
 // Rotas do Stremio
 
-
 // ============ REFRESH DO CATÁLOGO (para my-i10) ============
 async function refreshChannelUrl(configData, uuid) {
     try {
@@ -531,7 +530,7 @@ async function refreshChannelUrl(configData, uuid) {
     return null;
 }
 
-// ============ ROTA /meta/ — HÍBRIDA COM DETEÇÃO DE PLATAFORMA ============
+// ============ ROTA /meta/ — HÍBRIDA ============
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx, channelId } = req.params;
     const type = req.query.type || 'tv';
@@ -539,66 +538,43 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const configData = lists[listIdx];
     if (!configData) return res.status(400).end();
 
-    // ✅ NOVO: Deteção de plataforma
-    const ua = (req.headers['user-agent'] || '').toLowerCase();
-    const isTizen = /smart-tv|tizen|samsung/i.test(ua);
-    const isAndroid = /android/i.test(ua) && !isTizen;
-    const isVLC = /vlc|mpv/i.test(ua);
-
     const stalkerCmd = decodeURIComponent(channelId);
     const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
     
+    // Deteção: URL final sem localhost + tem /play/link/ (padrão my-i10)
     const isURLFinal = (cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
         && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1');
     const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
     const uuid = uuidMatch ? uuidMatch[1] : null;
     const key = `${config.slice(0,20)}_${channelId}`;
-    const now = Date.now();
-
-    // ✅ Inicializações
     if (!global.metaShield) global.metaShield = {};
     if (!global.hlsUrlCache) global.hlsUrlCache = {};
     if (!global.hlsStart) global.hlsStart = {};
-    if (!global.refreshLocks) global.refreshLocks = {};
+    const now = Date.now();
 
-    // ============ CAMINHO 1: my-i10 (HLS) — funciona em TODAS as plataformas ============
+    // ============ CAMINHO 1: my-i10 (HLS + refresh) ============
     if (isURLFinal && uuid) {
+        if (!global.hlsUrlCache) global.hlsUrlCache = {};
         const cache = global.hlsUrlCache[key];
         let url = null;
         
-        // ✅ ALTERAÇÃO 1: refresh em background
         if (cache && cache.url && (now - cache.at) < 90000) {
             url = cache.url;
-        } else if (cache && cache.url) {
-            url = cache.url;
-            if (!global.refreshLocks[key]) {
-                console.log(`[HLS] Refresh em background para ${uuid.substring(0, 8)}...`);
-                global.refreshLocks[key] = refreshChannelUrl(configData, uuid)
-                    .then(newUrl => {
-                        if (newUrl) {
-                            global.hlsUrlCache[key] = { url: newUrl, at: Date.now() };
-                            console.log(`[HLS] ✅ Background refresh OK`);
-                        } else {
-                            console.log(`[HLS] ⚠️ Background refresh: sem URL`);
-                        }
-                        delete global.refreshLocks[key];
-                    })
-                    .catch(e => {
-                        console.log(`[HLS] Background refresh erro: ${e.message}`);
-                        delete global.refreshLocks[key];
-                    });
-            }
         } else {
-            console.log(`[HLS] Refresh inicial para ${uuid.substring(0, 8)}...`);
+            console.log(`[HLS] Refresh catálogo para ${uuid.substring(0, 8)}...`);
             url = await refreshChannelUrl(configData, uuid);
             if (url) {
                 global.hlsUrlCache[key] = { url, at: now };
                 console.log(`[HLS] ✅ URL fresh`);
+            } else if (cache && cache.url) {
+                url = cache.url;
+                console.log(`[HLS] ⚠️ Refresh falhou, usar URL antiga`);
             }
         }
         
         if (!url) return res.status(502).send("Sem link");
 
+        if (!global.hlsStart) global.hlsStart = {};
         if (!global.hlsStart[key]) global.hlsStart[key] = now;
         const seq = Math.floor((now - global.hlsStart[key]) / 4000);
         
@@ -609,58 +585,29 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
 #EXT-X-MEDIA-SEQUENCE:${seq}
 #EXT-X-INDEPENDENT-SEGMENTS
 `;
-
-        // ✅ ALTERAÇÃO 2: PDT consistente + sem DISCONTINUITY
         for (let i = seq; i < seq + 8; i++) {
             const u = new URL(url);
             u.searchParams.set("_s", String(i));
-            const segTime = new Date(global.hlsStart[key] + i * 4000).toISOString();
-            m3u8 += `#EXTINF:4.0,\n#EXT-X-PROGRAM-DATE-TIME:${segTime}\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
+            if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+            m3u8 += `#EXTINF:4.0,\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
         }
         
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
-        console.log(`[HLS] seq=${seq} → my-i10 (${isAndroid ? 'Android' : isTizen ? 'Tizen' : isVLC ? 'VLC' : 'outro'})`);
+        console.log(`[HLS] seq=${seq} → my-i10`);
         return res.send(m3u8);
     }
 
-    // ============ CAMINHO 2: tit4nium / fenixtv ============
-
-    // ✅ NOVO: Android/VLC — redirect directo (sem fake TS)
-    if (isAndroid || isVLC) {
-        // Se ainda não temos URL, criar agora
-        if (!global.metaShield[key + '_real']) {
-            try {
-                const auth = await engine.authenticate(configData, configData.proxy);
-                if (auth) {
-                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-                    const url = extractUrlFix(linkRes.data?.js);
-                    if (url) {
-                        global.metaShield[key] = now;
-                        global.metaShield[key + '_real'] = url;
-                        global.metaShield[key + '_redirects'] = 1;  // já redirecionou 1x
-                        console.log(`[META-SHIELD] Android/VLC create_link OK`);
-                    }
-                }
-            } catch(e) { console.log(`[META-SHIELD] Android/VLC Erro: ${e.message}`); }
-        }
-        if (global.metaShield[key + '_real']) {
-            console.log(`[META-SHIELD] Android/VLC redirect directo → CDN`);
-            return res.redirect(302, global.metaShield[key + '_real']);
-        }
-        return res.status(502).end();
-    }
-
-    // Tizen (e outros): fake TS + 1 redirect (comportamento original que funcionou 12 min)
+    // ============ CAMINHO 2: tit4nium / fenixtv (Fake TS + 1 redirect) ============
     if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
         const redirectCount = global.metaShield[key + '_redirects'] || 0;
         const realUrl = global.metaShield[key + '_real'];
         
+        // ✅ SÓ 1 redirect (volta ao que funcionava)
         if (redirectCount < 1 && realUrl) {
             global.metaShield[key + '_redirects'] = redirectCount + 1;
-            console.log(`[META-SHIELD] Redirecionar #1 → portal (Tizen)`);
+            console.log(`[META-SHIELD] Redirecionar #1 → portal`);
             return res.redirect(302, realUrl);
         }
         
@@ -671,7 +618,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
         return res.end(fakeTs);
     }
 
-    // 1º pedido (metadata probe) — create_link + fake TS
+    // 1º pedido (metadata probe) — chama create_link para tit4nium
     global.metaShield[key] = now;
     global.metaShield[key + '_redirects'] = 0;
     
@@ -693,7 +640,7 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
     return res.end(fakeTs);
 });
-
+        
 /*
 async function refreshChannelUrl(configData, uuid) {
     try {
