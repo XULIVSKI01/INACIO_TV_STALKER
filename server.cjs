@@ -601,25 +601,41 @@ if (isURLFinal && uuid) {
         const seq = Math.floor((now - global.hlsStart[key]) / 4000);
         
         const BYTES = 2000000;
+
+    // ✅ NOVO: detetar mudança de URL
+if (!global.lastUrlPerKey) global.lastUrlPerKey = {};
+if (!global.discontSeq) global.discontSeq = {};
+const prevUrl = global.lastUrlPerKey[key];
+const urlChanged = prevUrl && prevUrl !== url;
+if (urlChanged) {
+    global.discontSeq[key] = (global.discontSeq[key] || 0) + 1;
+}
+global.lastUrlPerKey[key] = url;
+const discontSeq = global.discontSeq[key] || 0;
+    
         let m3u8 = `#EXTM3U
 #EXT-X-VERSION:4
 #EXT-X-TARGETDURATION:4
 #EXT-X-MEDIA-SEQUENCE:${seq}
+#EXT-X-DISCONTINUITY-SEQUENCE:${discontSeq}
 #EXT-X-INDEPENDENT-SEGMENTS
 `;
 
         // ✅ ALTERAÇÃO 2: PDT consistente + sem DISCONTINUITY
         for (let i = seq; i < seq + 8; i++) {
-            const u = new URL(url);
-            u.searchParams.set("_s", String(i));
-            const segTime = new Date(global.hlsStart[key] + i * 4000).toISOString();
-            m3u8 += `#EXTINF:4.0,\n#EXT-X-PROGRAM-DATE-TIME:${segTime}\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
-        }
+    const u = new URL(url);
+    u.searchParams.set("_s", String(i));
+    const segTime = new Date(global.hlsStart[key] + i * 4000).toISOString();
+    if (urlChanged && i === seq) {
+        m3u8 += `#EXT-X-DISCONTINUITY\n`;
+    }
+    m3u8 += `#EXTINF:4.0,\n#EXT-X-PROGRAM-DATE-TIME:${segTime}\n#EXT-X-BYTERANGE:${BYTES}@${(i - seq) * BYTES}\n${u.toString()}\n`;
+}
         
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Access-Control-Allow-Origin', '*');
-        console.log(`[HLS] seq=${seq} → my-i10 (${isAndroid ? 'Android' : isTizen ? 'Tizen' : isVLC ? 'VLC' : 'outro'})`);
+        console.log(`[HLS] seq=${seq} discont=${discontSeq}${urlChanged ? ' (URL CHANGED)' : ''} → my-i10 (${isAndroid ? 'Android' : isTizen ? 'Tizen' : isVLC ? 'VLC' : 'outro'})`);
         return res.send(m3u8);
     }
 
