@@ -560,43 +560,46 @@ app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     if (!global.hlsStart) global.hlsStart = {};
     if (!global.refreshLocks) global.refreshLocks = {};
 
-    // ============ CAMINHO 1: my-i10 (HLS) — funciona em TODAS as plataformas ============
-    if (isURLFinal && uuid) {
-        const cache = global.hlsUrlCache[key];
-        let url = null;
-        
-        // ✅ ALTERAÇÃO 1: refresh em background
-        if (cache && cache.url && (now - cache.at) < 90000) {
-            url = cache.url;
-        } else if (cache && cache.url) {
-            url = cache.url;
-            if (!global.refreshLocks[key]) {
-                console.log(`[HLS] Refresh em background para ${uuid.substring(0, 8)}...`);
-                global.refreshLocks[key] = refreshChannelUrl(configData, uuid)
-                    .then(newUrl => {
-                        if (newUrl) {
-                            global.hlsUrlCache[key] = { url: newUrl, at: Date.now() };
-                            console.log(`[HLS] ✅ Background refresh OK`);
-                        } else {
-                            console.log(`[HLS] ⚠️ Background refresh: sem URL`);
-                        }
-                        delete global.refreshLocks[key];
-                    })
-                    .catch(e => {
-                        console.log(`[HLS] Background refresh erro: ${e.message}`);
-                        delete global.refreshLocks[key];
-                    });
-            }
-        } else {
-            console.log(`[HLS] Refresh inicial para ${uuid.substring(0, 8)}...`);
-            url = await refreshChannelUrl(configData, uuid);
-            if (url) {
-                global.hlsUrlCache[key] = { url, at: now };
-                console.log(`[HLS] ✅ URL fresh`);
-            }
+    //// ============ CAMINHO 1: my-i10 (HLS + refresh) ============
+if (isURLFinal && uuid) {
+    const cache = global.hlsUrlCache[key];
+    let url = null;
+    
+    if (cache && cache.url && (now - cache.at) < 90000) {
+        url = cache.url;
+    } else if (cache && cache.url) {
+        // ✅ BACKGROUND REFRESH (não bloqueia)
+        url = cache.url;
+        if (!global.refreshLocks) global.refreshLocks = {};
+        if (!global.refreshLocks[key]) {
+            console.log(`[HLS] Refresh em background para ${uuid.substring(0, 8)}...`);
+            global.refreshLocks[key] = refreshChannelUrl(configData, uuid)
+                .then(newUrl => {
+                    if (newUrl) {
+                        global.hlsUrlCache[key] = { url: newUrl, at: Date.now() };
+                        console.log(`[HLS] ✅ Background refresh OK`);
+                    } else {
+                        console.log(`[HLS] ⚠️ Background refresh: sem URL`);
+                    }
+                    delete global.refreshLocks[key];
+                })
+                .catch(e => {
+                    console.log(`[HLS] Background refresh erro: ${e.message}`);
+                    delete global.refreshLocks[key];
+                });
         }
-        
-        if (!url) return res.status(502).send("Sem link");
+    } else {
+        console.log(`[HLS] Refresh inicial para ${uuid.substring(0, 8)}...`);
+        url = await refreshChannelUrl(configData, uuid);
+        if (url) {
+            global.hlsUrlCache[key] = { url, at: now };
+            console.log(`[HLS] ✅ URL fresh`);
+        }
+    }
+    
+    if (!url) return res.status(502).send("Sem link");
+    // ... resto do código HLS (for loop + m3u8)
+}
 
         if (!global.hlsStart[key]) global.hlsStart[key] = now;
         const seq = Math.floor((now - global.hlsStart[key]) / 4000);
