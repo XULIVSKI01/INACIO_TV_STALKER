@@ -595,11 +595,7 @@ if (isURLFinal && uuid) {
             global.hlsUrlCache[key] = { url, at: now };
             console.log(`[HLS] ✅ URL fresh`);
         }
-    }
-    
-    if (!url) return res.status(502).send("Sem link");
-    // ... resto do código HLS (for loop + m3u8)
-}
+    }    
 
         if (!global.hlsStart[key]) global.hlsStart[key] = now;
         const seq = Math.floor((now - global.hlsStart[key]) / 4000);
