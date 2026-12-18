@@ -678,11 +678,32 @@ ${freshUrl}`;
             const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
             const url = extractUrlFix(linkRes.data?.js);
-            if (url) {
-                global.metaShield[key + '_real'] = url;
-                console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
-            }
+            // No bloco tit4nium/fenixtv, após "URL real guardado"
+if (url) {
+    // ✅ Repor as 2 linhas que faltavam (crítico!)
+    global.metaShield[key + '_real'] = url;
+    console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
+    
+    // ✅ TESTE diagnóstico (dentro do TTL de 5s)
+    try {
+        const tRes = await axios.get(url, {
+            headers: { ...auth.authData.headers, 'Range': 'bytes=0-500' },
+            responseType: 'arraybuffer',
+            timeout: 3000,
+            validateStatus: () => true
+        });
+        const ct = tRes.headers['content-type'] || 'sem-ct';
+        const len = tRes.data ? tRes.data.length : 0;
+        console.log(`[TEST] status=${tRes.status} ct=${ct} bytes=${len}`);
+        if (tRes.data && tRes.data.length > 0) {
+            const first = Buffer.from(tRes.data.slice(0, 8));
+            console.log(`[TEST] first bytes: ${first.toString('hex')}`);
         }
+    } catch(e) {
+        console.log(`[TEST] erro: ${e.message}`);
+    }
+}
+        
     } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
     
     const fakeTs = Buffer.alloc(188, 0);
