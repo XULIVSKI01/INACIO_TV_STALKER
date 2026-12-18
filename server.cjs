@@ -53,7 +53,7 @@ function rememberConfig(configB64) {
         global.recentConfigs.delete(first);
     }
 }
-/*
+
 // Um único envio de get_events (mantém sessão viva)
 async function sendKeepAlive(list) {
     try {
@@ -93,10 +93,10 @@ setInterval(async () => {
                     console.log(`[KEEPALIVE] ✅ ${list.name || list.url} — sessão viva`);
                 }
             }
-        } catch(e) { /* ignorar *//* }
+        } catch(e) { /* ignorar */ }
     }
 }, 2 * 60 * 1000);   // 2 minutos
-*/
+
 const PORT = process.env.PORT || 7860;
 const app = express();
 
@@ -677,11 +677,16 @@ ${freshUrl}`;
         if (auth) {
             const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-            const url = extractUrlFix(linkRes.data?.js);
-        if (url) {
-            global.metaShield[key + '_real'] = url;
-            console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
-          }
+            // ✅ Diagnóstico: mostra o que o portal devolveu
+console.log(`[META-SHIELD] create_link raw: ${JSON.stringify(linkRes.data).substring(0, 300)}`);
+
+const url = extractUrlFix(linkRes.data?.js);
+if (url) {
+    global.metaShield[key + '_real'] = url;
+    console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 100)}...`);
+} else {
+    console.log(`[META-SHIELD] ⚠️ create_link NÃO devolveu URL para fenixtv`);
+}
         }
     } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
     
