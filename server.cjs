@@ -621,7 +621,93 @@ ${freshUrl}`;
             if (!res.headersSent) return res.status(500).end();
         }
     }
+// ============ CAMINHO 1B: fenixtv (URL HTTP após create_link → HLS 60s) ============
+// Detetar fenixtv no cmd (localhost sem ser tit4nium)
+if (!isURLFinal && configData.url && configData.url.includes('fenixtv')) {
+    if (!global.fenixtvCache) global.fenixtvCache = {};
+    if (!global.fenixtvStart) global.fenixtvStart = {};
+    if (!global.fenixtvPending) global.fenixtvPending = {};
 
+    if (!global.fenixtvStart[key]) global.fenixtvStart[key] = now;
+    const seqF = Math.floor((now - global.fenixtvStart[key]) / 60000);
+
+    let urlF = null;
+    const cached = global.fenixtvCache[key];
+    if (cached && cached.seq === seqF) {
+        urlF = cached.url;
+    } else if (global.fenixtvPending[key] && global.fenixtvPending[key].seq === seqF) {
+        urlF = await global.fenixtvPending[key].promise;
+    } else {
+        const promise = (async () => {
+            try {
+                const auth = await engine.authenticate(configData, configData.proxy);
+                if (!auth) return null;
+                const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+                const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+                let u = extractUrlFix(linkRes.data?.js);
+                if (u) {
+                    u = u.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    // Remover :80 explícito (alguns players rejeitam)
+                    u = u.replace(/^(https?:\/\/[^/]+):80(\/|$)/i, '$1$2');
+                    // Tentar forçar extensão .ts na query (cache-buster + hint)
+                    if (!/\.(ts|m3u8|mp4)(\?|$)/i.test(u)) {
+                        u += (u.includes('?') ? '&' : '?') + 'ext=ts';
+                    }
+                }
+                return u;
+            } catch(e) { console.log(`[FENIX] Erro: ${e.message}`); return null; }
+        })();
+        global.fenixtvPending[key] = { seq: seqF, promise };
+        try {
+            urlF = await promise;
+            if (urlF) {
+                global.fenixtvCache[key] = { seq: seqF, url: urlF };
+                console.log(`[FENIX] ✅ URL fresh seq=${seqF}`);
+            }
+        } finally {
+            if (global.fenixtvPending[key] && global.fenixtvPending[key].seq === seqF) {
+                delete global.fenixtvPending[key];
+            }
+        }
+    }
+
+    if (!urlF) return res.status(502).send("Sem link fenixtv");
+
+    // ✅ Diagnóstico: ver se URL funciona do servidor + content-type
+    try {
+        const tRes = await axios.get(urlF, { 
+            headers: { 'Range': 'bytes=0-500' },
+            responseType: 'arraybuffer', timeout: 3000, validateStatus: () => true 
+        });
+        const ct = tRes.headers['content-type'] || 'sem-ct';
+        console.log(`[FENIX-TEST] status=${tRes.status} ct=${ct} bytes=${tRes.data?.length || 0}`);
+    } catch(e) { console.log(`[FENIX-TEST] erro: ${e.message}`); }
+
+    try {
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+
+        const pTime = new Date(global.fenixtvStart[key] + (seqF * 60000)).toISOString();
+        const m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:60
+#EXT-X-MEDIA-SEQUENCE:${seqF}
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${pTime}
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:60.0,
+${urlF}`;
+
+        console.log(`[FENIX] seq=${seqF} → Tizen`);
+        return res.send(m3u8);
+    } catch(e) {
+        console.log(`[FENIX] Erro m3u8: ${e.message}`);
+        if (!res.headersSent) return res.status(500).end();
+    }
+}
+
+    
     // ============ CAMINHO 2: tit4nium / fenixtv ============
 
     // ✅ NOVO: Android/VLC — redirect directo (sem fake TS)
