@@ -650,45 +650,74 @@ ${freshUrl}`;
         return res.status(502).end();
     }
 
-    // Tizen (e outros): fake TS + 1 redirect (comportamento original que funcionou 12 min)
-    if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
-        const redirectCount = global.metaShield[key + '_redirects'] || 0;
-        const realUrl = global.metaShield[key + '_real'];
-        
-        if (redirectCount < 1 && realUrl) {
-            global.metaShield[key + '_redirects'] = redirectCount + 1;
-            console.log(`[META-SHIELD] Redirecionar #1 → portal (Tizen)`);
-            return res.redirect(302, realUrl);
-        }
-        
-        console.log(`[META-SHIELD] Tizen insistiu → fake TS`);
-        const fakeTs = Buffer.alloc(188, 0);
-        fakeTs[0] = 0x47;
-        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
-        return res.end(fakeTs);
-    }
+    // Tizen (e outros): fake TS + 1 redirect — com PENDING LOCK (evita race condition)
+if (!global.metaShieldPending) global.metaShieldPending = {};
 
-    // 1º pedido (metadata probe) — create_link + fake TS
-    global.metaShield[key] = now;
-    global.metaShield[key + '_redirects'] = 0;
+// 2º+ pedido dentro de ciclo ativo
+if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
+    const redirectCount = global.metaShield[key + '_redirects'] || 0;
+    const realUrl = global.metaShield[key + '_real'];
     
-    try {
-        const auth = await engine.authenticate(configData, configData.proxy);
-        if (auth) {
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
-            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
-            const url = extractUrlFix(linkRes.data?.js);
-            if (url) {
-                global.metaShield[key + '_real'] = url;
-                console.log(`[META-SHIELD] URL real guardado: ${url.substring(0, 70)}...`);
-            }
-        }
-    } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
+    if (redirectCount < 1 && realUrl) {
+        global.metaShield[key + '_redirects'] = redirectCount + 1;
+        console.log(`[META-SHIELD] Redirecionar #1 → portal (Tizen)`);
+        return res.redirect(302, realUrl);
+    }
     
+    console.log(`[META-SHIELD] Tizen insistiu → fake TS`);
     const fakeTs = Buffer.alloc(188, 0);
     fakeTs[0] = 0x47;
     res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
     return res.end(fakeTs);
+}
+
+// ✅ PEDIDO PARALELO durante o await → aguarda pending, NÃO envia fake TS
+if (global.metaShieldPending[key]) {
+    try { await global.metaShieldPending[key]; } catch(e) {}
+    
+    // Verifica se o URL já foi guardado pelo pending
+    if (global.metaShield[key] && (Date.now() - global.metaShield[key] < 60000)) {
+        const redirectCount = global.metaShield[key + '_redirects'] || 0;
+        const realUrl = global.metaShield[key + '_real'];
+        if (redirectCount < 1 && realUrl) {
+            global.metaShield[key + '_redirects'] = redirectCount + 1;
+            console.log(`[META-SHIELD] Redirecionar #1 → portal (Tizen, após pending)`);
+            return res.redirect(302, realUrl);
+        }
+    }
+    // Se ainda não há URL → fake TS
+    const fakeTs = Buffer.alloc(188, 0);
+    fakeTs[0] = 0x47;
+    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
+    return res.end(fakeTs);
+}
+
+// ✅ 1º pedido (metadata probe) — somos os primeiros, fazemos create_link com pending lock
+const fetchPromise = (async () => {
+    try {
+        const auth = await engine.authenticate(configData, configData.proxy);
+        if (auth) {
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
+            const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
+            const u = extractUrlFix(linkRes.data?.js);
+            if (u) {
+                global.metaShield[key] = Date.now();
+                global.metaShield[key + '_redirects'] = 0;
+                global.metaShield[key + '_real'] = u;
+                console.log(`[META-SHIELD] URL real guardado: ${u.substring(0, 70)}...`);
+            }
+        }
+    } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
+})();
+
+global.metaShieldPending[key] = fetchPromise;
+try { await fetchPromise; } finally { delete global.metaShieldPending[key]; }
+
+// Envia fake TS ao 1º pedido (Tizen espera sempre fake TS no probe)
+const fakeTs = Buffer.alloc(188, 0);
+fakeTs[0] = 0x47;
+res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': fakeTs.length, 'Connection': 'close' });
+return res.end(fakeTs);
 });
 
 /*
