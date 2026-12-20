@@ -639,7 +639,32 @@ async getStreams(type, id, configBase64, host) {
             directAdded = true;
         }
     } else {
-        try {
+    try {
+        // ✅ FAST-PATH TV — devolve só o URL /meta/ SEM create_link
+        // (o meta-shield do server.cjs trata do create_link)
+        if (type === 'tv' && config?.useDirect !== false) {
+            const decodedCmd = decodeURIComponent(sId);
+            const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
+            streams.push({ 
+                name: '🟢 ' + name, 
+                url: finalUrl, 
+                title: '⚡ Directo TV (HLS)'
+            });
+            directAdded = true;
+
+            // Se o proxy também estiver ativo, adiciona a opção
+            if (config?.useProxy !== false) {
+                streams.push({
+                    name: '🟢 ' + name,
+                    url: pUrl,
+                    title: '🔄 Proxy Estável',
+                    behaviorHints: { notWebReady: true },
+                    contentType: 'video/mp2t'
+                });
+            }
+            return { streams };
+        }
+        
             let auth = await engine.authenticate(config, config.proxy);
             if (auth) {
                 const decodedCmd = decodeURIComponent(sId);
