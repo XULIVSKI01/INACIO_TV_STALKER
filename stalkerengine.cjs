@@ -14,12 +14,16 @@ const CACHE_TTL = 10 * 60 * 1000;
 // ============================================================
 async function authenticate(config, proxyUrl = null) {
     const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
-    const cleanBase = config.url.trim().replace(/\/$/, "");
+    // ✅ FIX 1: strip defensivo de /c no final (evita /c/c/portal.php)
+    let cleanBase = config.url.trim().replace(/\/$/, "");
+    if (cleanBase.endsWith('/c')) cleanBase = cleanBase.slice(0, -2);
     const cacheKey = `auth_${cleanBase}_${mac}`;
 
+    // ✅ FIX 3: cachear também falhas (null) por 30s
     if (authCache.has(cacheKey)) {
         const cached = authCache.get(cacheKey);
-        if (Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
+        const ttl = cached.data === null ? 30000 : CACHE_TTL;
+        if (Date.now() - cached.timestamp < ttl) return cached.data;
     }
 
     const fakeResidencialIP = '188.81.121.45';
@@ -48,7 +52,8 @@ async function authenticate(config, proxyUrl = null) {
         const fullUrl = `${cleanBase}${path}?`;
         try {
             const handshakeUrl = `${fullUrl}type=stb&action=handshake&mac=${encodeURIComponent(mac)}&JsHttpRequest=1-0`;
-            const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
+            // ✅ FIX 2: timeout 5000 → 2000
+            const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 2000 }, proxyUrl));
             let data = res.data;
             if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
             if (data?.js?.token) {
@@ -87,7 +92,8 @@ for (const path of classicPaths) {
     'Connection': 'keep-alive',
     'Cookie': `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe/Lisbon;`
 };
-        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 8000 }, proxyUrl));
+        // ✅ FIX 2: timeout 8000 → 2000
+        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 2000 }, proxyUrl));
         let data = res.data;
         if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
         if (data?.js?.token) {
@@ -109,6 +115,8 @@ for (const path of classicPaths) {
     }
 }
     console.error(`[AUTH FATAL] Nenhum caminho ou perfil funcionou para este MAC.`);
+    // ✅ FIX 3: guardar a falha em cache (30s)
+    authCache.set(cacheKey, { data: null, timestamp: Date.now() });
     return null;
 }
 
