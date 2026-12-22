@@ -14,6 +14,7 @@ const CACHE_TTL = 10 * 60 * 1000;
 // ============================================================
 async function authenticate(config, proxyUrl = null) {
     const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
+    console.log(`[AUTH] proxyUrl=${proxyUrl} mac=${mac}`);
     // ✅ FIX 1: strip defensivo de /c no final (evita /c/c/portal.php)
     let cleanBase = config.url.trim().replace(/\/$/, "");
     if (cleanBase.endsWith('/c')) cleanBase = cleanBase.slice(0, -2);
@@ -52,8 +53,8 @@ async function authenticate(config, proxyUrl = null) {
         const fullUrl = `${cleanBase}${path}?`;
         try {
             const handshakeUrl = `${fullUrl}type=stb&action=handshake&mac=${encodeURIComponent(mac)}&JsHttpRequest=1-0`;
-            // ✅ FIX 2: timeout 5000 → 2000
-            const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 2000 }, proxyUrl));
+            // ✅ FIX 3: timeout 2000 → 5000
+            const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
             let data = res.data;
             if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
             if (data?.js?.token) {
@@ -72,7 +73,8 @@ async function authenticate(config, proxyUrl = null) {
                 return result;
             }
         } catch (e) {
-            console.warn(`[AUTH SCAN] ${path} recusado (Status: ${e.response?.status || 'OFFLINE'})`);
+            // ✅ FIX 1: log detalhado (code + msg)
+            console.warn(`[AUTH SCAN] ${path} recusado (status=${e.response?.status || 'OFFLINE'} code=${e.code || 'no-code'} msg=${e.message})`);
         }
     }
 
@@ -92,8 +94,8 @@ for (const path of classicPaths) {
     'Connection': 'keep-alive',
     'Cookie': `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe/Lisbon;`
 };
-        // ✅ FIX 2: timeout 8000 → 2000
-        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 2000 }, proxyUrl));
+        // ✅ FIX 3: timeout 2000 → 5000
+        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 5000 }, proxyUrl));
         let data = res.data;
         if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
         if (data?.js?.token) {
@@ -111,7 +113,8 @@ for (const path of classicPaths) {
             return result;
         }
     } catch (e) {
-        console.warn(`[AUTH SCAN] Clássico recusado em ${path} (${e.message})`);
+        // ✅ FIX 1: log detalhado (code + msg)
+        console.warn(`[AUTH SCAN] Clássico recusado em ${path} (code=${e.code || 'no-code'} msg=${e.message})`);
     }
 }
     console.error(`[AUTH FATAL] Nenhum caminho ou perfil funcionou para este MAC.`);
@@ -344,8 +347,11 @@ class SessionManager {
 // ============================================================
 function getAxiosOpts(config, extraOpts = {}, proxyUrl = null) {
     let opts = { ...extraOpts };
-    const httpsAgent = new https.Agent({ rejectUnauthorized: false });
-    opts.httpsAgent = httpsAgent;
+    // ✅ FIX 2: só injeta httpsAgent se houver URL HTTPS nos opts
+    const urlStr = opts.url || '';
+    if (urlStr.startsWith('https://')) {
+        opts.httpsAgent = new https.Agent({ rejectUnauthorized: false });
+    }
     
     const proxyStr = proxyUrl || (config && config.proxy ? config.proxy.trim() : null);
     
