@@ -14,17 +14,12 @@ const CACHE_TTL = 10 * 60 * 1000;
 // ============================================================
 async function authenticate(config, proxyUrl = null) {
     const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
-    console.log(`[AUTH] proxyUrl=${proxyUrl} mac=${mac}`);
-    // ✅ FIX 1: strip defensivo de /c no final (evita /c/c/portal.php)
-    let cleanBase = config.url.trim().replace(/\/$/, "");
-    if (cleanBase.endsWith('/c')) cleanBase = cleanBase.slice(0, -2);
+    const cleanBase = config.url.trim().replace(/\/$/, "");
     const cacheKey = `auth_${cleanBase}_${mac}`;
 
-    // ✅ FIX 3: cachear também falhas (null) por 30s
     if (authCache.has(cacheKey)) {
         const cached = authCache.get(cacheKey);
-        const ttl = cached.data === null ? 30000 : CACHE_TTL;
-        if (Date.now() - cached.timestamp < ttl) return cached.data;
+        if (Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
     }
 
     const fakeResidencialIP = '188.81.121.45';
@@ -53,7 +48,6 @@ async function authenticate(config, proxyUrl = null) {
         const fullUrl = `${cleanBase}${path}?`;
         try {
             const handshakeUrl = `${fullUrl}type=stb&action=handshake&mac=${encodeURIComponent(mac)}&JsHttpRequest=1-0`;
-            // ✅ FIX 3: timeout 2000 → 5000
             const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
             let data = res.data;
             if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
@@ -73,8 +67,7 @@ async function authenticate(config, proxyUrl = null) {
                 return result;
             }
         } catch (e) {
-            // ✅ FIX 1: log detalhado (code + msg)
-            console.warn(`[AUTH SCAN] ${path} recusado (status=${e.response?.status || 'OFFLINE'} code=${e.code || 'no-code'} msg=${e.message})`);
+            console.warn(`[AUTH SCAN] ${path} recusado (Status: ${e.response?.status || 'OFFLINE'})`);
         }
     }
 
@@ -94,8 +87,7 @@ for (const path of classicPaths) {
     'Connection': 'keep-alive',
     'Cookie': `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe/Lisbon;`
 };
-        // ✅ FIX 3: timeout 2000 → 5000
-        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 5000 }, proxyUrl));
+        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 8000 }, proxyUrl));
         let data = res.data;
         if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
         if (data?.js?.token) {
@@ -113,13 +105,10 @@ for (const path of classicPaths) {
             return result;
         }
     } catch (e) {
-        // ✅ FIX 1: log detalhado (code + msg)
-        console.warn(`[AUTH SCAN] Clássico recusado em ${path} (code=${e.code || 'no-code'} msg=${e.message})`);
+        console.warn(`[AUTH SCAN] Clássico recusado em ${path} (${e.message})`);
     }
 }
     console.error(`[AUTH FATAL] Nenhum caminho ou perfil funcionou para este MAC.`);
-    // ✅ FIX 3: guardar a falha em cache (30s)
-    authCache.set(cacheKey, { data: null, timestamp: Date.now() });
     return null;
 }
 
@@ -347,26 +336,8 @@ class SessionManager {
 // ============================================================
 function getAxiosOpts(config, extraOpts = {}, proxyUrl = null) {
     let opts = { ...extraOpts };
-    
-    // ✅ FIX A: desativar keep-alive (Node 18 bug com servidores Connection: close)
-    const http = require('http');
-    if (!opts.httpAgent) {
-        opts.httpAgent = new http.Agent({ keepAlive: false });
-    }
-    
-    // ✅ FIX B: só injeta httpsAgent para URLs HTTPS, também sem keep-alive
-    const urlStr = opts.url || '';
-    if (urlStr.startsWith('https://') && !opts.httpsAgent) {
-        opts.httpsAgent = new https.Agent({ keepAlive: false, rejectUnauthorized: false });
-    }
-    
-    // ✅ FIX C: forçar Connection: close + Accept-Encoding: identity
-    // (evita hang em nginx mal configurado + axios em Node 18+)
-    opts.headers = {
-        ...(opts.headers || {}),
-        'Connection': 'close',
-        'Accept-Encoding': 'identity'
-    };
+    const httpsAgent = new https.Agent({ rejectUnauthorized: false });
+    opts.httpsAgent = httpsAgent;
     
     const proxyStr = proxyUrl || (config && config.proxy ? config.proxy.trim() : null);
     
