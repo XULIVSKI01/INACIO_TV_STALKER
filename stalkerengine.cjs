@@ -347,11 +347,26 @@ class SessionManager {
 // ============================================================
 function getAxiosOpts(config, extraOpts = {}, proxyUrl = null) {
     let opts = { ...extraOpts };
-    // ✅ FIX 2: só injeta httpsAgent se houver URL HTTPS nos opts
-    const urlStr = opts.url || '';
-    if (urlStr.startsWith('https://')) {
-        opts.httpsAgent = new https.Agent({ rejectUnauthorized: false });
+    
+    // ✅ FIX A: desativar keep-alive (Node 18 bug com servidores Connection: close)
+    const http = require('http');
+    if (!opts.httpAgent) {
+        opts.httpAgent = new http.Agent({ keepAlive: false });
     }
+    
+    // ✅ FIX B: só injeta httpsAgent para URLs HTTPS, também sem keep-alive
+    const urlStr = opts.url || '';
+    if (urlStr.startsWith('https://') && !opts.httpsAgent) {
+        opts.httpsAgent = new https.Agent({ keepAlive: false, rejectUnauthorized: false });
+    }
+    
+    // ✅ FIX C: forçar Connection: close + Accept-Encoding: identity
+    // (evita hang em nginx mal configurado + axios em Node 18+)
+    opts.headers = {
+        ...(opts.headers || {}),
+        'Connection': 'close',
+        'Accept-Encoding': 'identity'
+    };
     
     const proxyStr = proxyUrl || (config && config.proxy ? config.proxy.trim() : null);
     
