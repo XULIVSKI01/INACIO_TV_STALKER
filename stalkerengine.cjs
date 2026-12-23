@@ -2,48 +2,12 @@
 const axios = require("axios");
 const crypto = require("crypto");
 const https = require('https');
-const http = require('http');                                    // ✅ NOVO
-const zlib = require('zlib');                                    // ✅ NOVO (gzip fallback)
 const { PassThrough } = require('stream');
 const { spawn } = require('child_process');
 
 // Cache de autenticação (10 minutos)
 const authCache = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
-
-// ✅ NOVO: HTTP GET nativo — evita bug do axios v1.x em Node 18 contra nginx com Connection: close
-function httpGetRaw(url, headers, timeout = 5000) {
-    return new Promise((resolve, reject) => {
-        const u = new URL(url);
-        const isHttps = u.protocol === 'https:';
-        const mod = isHttps ? https : http;
-        const opts = {
-            hostname: u.hostname,
-            port: u.port || (isHttps ? 443 : 80),
-            path: u.pathname + u.search,
-            method: 'GET',
-            headers: { ...headers, 'Connection': 'close', 'Accept-Encoding': 'identity' },
-            timeout,
-            family: 4
-        };
-        if (isHttps) opts.rejectUnauthorized = false;
-        const req = mod.request(opts, (res) => {
-            const chunks = [];
-            res.on('data', c => chunks.push(Buffer.from(c)));
-            res.on('end', () => {
-                let buf = Buffer.concat(chunks);
-                if (buf.length > 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
-                    try { buf = zlib.gunzipSync(buf); } catch (e) {}
-                }
-                resolve({ status: res.statusCode, data: buf.toString('utf8') });
-            });
-            res.on('error', reject);
-        });
-        req.on('error', reject);
-        req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-        req.end();
-    });
-}
 
 // ============================================================
 // 1. AUTENTICAÇÃO (copiada do addon.cjs, com suporte a proxy)
@@ -84,17 +48,15 @@ async function authenticate(config, proxyUrl = null) {
         const fullUrl = `${cleanBase}${path}?`;
         try {
             const handshakeUrl = `${fullUrl}type=stb&action=handshake&mac=${encodeURIComponent(mac)}&JsHttpRequest=1-0`;
-            // ✅ FIX: httpGetRaw em vez de axios.get (corrige ECONNABORTED contra nginx do bobostudio)
-            const raw = await httpGetRaw(handshakeUrl, universalHeaders, 5000);
-            let data = raw.data;
+            const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
+            let data = res.data;
             if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
             if (data?.js?.token) {
                 const token = data.js.token;
                 console.log(`[AUTH SUCCESS] Servidor enganado em: ${path}`);
                 universalHeaders.Authorization = `Bearer ${token}`;
                 universalHeaders.Cookie += ` token=${token}; access_token=${token};`;
-                // ✅ FIX: httpGetRaw também no get_profile
-                try { await httpGetRaw(`${fullUrl}type=stb&action=get_profile&token=${token}&JsHttpRequest=1-0`, universalHeaders, 5000); } catch (e) { }
+                try { await axios.get(`${fullUrl}type=stb&action=get_profile&token=${token}&JsHttpRequest=1-0`, getAxiosOpts(config, { headers: universalHeaders })); } catch (e) { }
                 const result = {
                     api: fullUrl,
                     apiAlt: fullUrl.replace(/\/[^\/]+$/, '/server/load.php?'),
@@ -105,7 +67,7 @@ async function authenticate(config, proxyUrl = null) {
                 return result;
             }
         } catch (e) {
-            console.warn(`[AUTH SCAN] ${path} recusado (Status: ${e.response?.status || e.code || 'OFFLINE'} msg=${e.message})`);
+            console.warn(`[AUTH SCAN] ${path} recusado (Status: ${e.response?.status || 'OFFLINE'})`);
         }
     }
 
@@ -125,9 +87,8 @@ for (const path of classicPaths) {
     'Connection': 'keep-alive',
     'Cookie': `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe/Lisbon;`
 };
-        // ✅ FIX: httpGetRaw em vez de axios.get
-        const raw = await httpGetRaw(handshakeUrl, classicHeaders, 8000);
-        let data = raw.data;
+        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 8000 }, proxyUrl));
+        let data = res.data;
         if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
         if (data?.js?.token) {
             const token = data.js.token;
@@ -195,13 +156,8 @@ async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
     // Tentar cada variante até uma devolver URL válido
     for (const v of variants) {
         try {
-            // ✅ FIX: httpGetRaw em vez de axios.get
-            const raw = await httpGetRaw(v.url(), auth.authData.headers, 5000);
-            let parsed = null;
-            if (raw.data && String(raw.data).trim()) {
-                try { parsed = JSON.parse(String(raw.data).replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) { parsed = null; }
-            }
-            const url = extractUrl(parsed?.js);
+            const res = await axios.get(v.url(), opts).catch(() => ({}));
+            const url = extractUrl(res.data?.js);
             if (url) return url;
         } catch(e) { continue; }
     }
