@@ -276,26 +276,27 @@ const addon = {
             }
             if (config.type === 'xtream') {
                 const b = config.url.trim().replace(/\/$/, "");
-                const cacheKey = `xtream_${b}_${config.user}_${type}_${extra.genre || 'N/A'}`;
+                const cacheKey = `xtream_\( {b}_ \){config.user}_\( {type}_ \){extra.genre || 'N/A'}`;
                 let xtreamData;
                 if (catalogCache[cacheKey] && (Date.now() - catalogCache[cacheKey].lastUpdate < CACHE_TTL)) {
                     xtreamData = catalogCache[cacheKey].data;
                 } else {
-                    const api = `${b}/player_api.php?username=${encodeURIComponent(config.user)}&password=${encodeURIComponent(config.pass)}`;
+                    const api = `\( {b}/player_api.php?username= \){encodeURIComponent(config.user)}&password=${encodeURIComponent(config.pass)}`;
                     let act = type === "tv" ? "get_live_streams" : (type === "movie" ? "get_vod_streams" : "get_series");
                     if (effectiveGenre) {
                         const cAct = type === "tv" ? "get_live_categories" : (type === "movie" ? "get_vod_categories" : "get_series_categories");
-                        const cRes = await axios.get(`${api}&action=${cAct}`, this.getAxiosOpts(config, {timeout: 5000}));
+                        const cRes = await axios.get(`\( {api}&action= \){cAct}`, this.getAxiosOpts(config, {timeout: 5000}));
                         const cat = asList(cRes.data).find(c => normalize(c.category_name) === normalize(effectiveGenre));
                         if (cat) act += `&category_id=${cat.category_id}`;
                     }
-                    const res = await axios.get(`${api}&action=${act}`, this.getAxiosOpts(config, {timeout: 10000}));
+                    const res = await axios.get(`\( {api}&action= \){act}`, this.getAxiosOpts(config, {timeout: 10000}));
                     xtreamData = asList(res.data).filter(item => item && (item.stream_id || item.series_id || item.name || item.title));
                     if (xtreamData.length > 0) {
                         catalogCache[cacheKey] = { data: xtreamData, lastUpdate: Date.now() };
                     }
+                }
                 metas = xtreamData.slice(skip, skip + 100).map(item => ({
-                    id: `xlv:${lIdx}_${listSig}:${item.stream_id || item.series_id}${type === 'movie' ? '.' + (item.container_extension || 'mp4') : ''}:${encodeURIComponent(item.name || item.title)}:${encodeURIComponent(item.stream_icon || item.cover || '')}`,
+                    id: `xlv:\( {lIdx}_ \){listSig}:\( {item.stream_id || item.series_id} \){type === 'movie' ? '.' + (item.container_extension || 'mp4') : ''}:\( {encodeURIComponent(item.name || item.title)}: \){encodeURIComponent(item.stream_icon || item.cover || '')}`,
                     name: item.name || item.title, type: type, poster: item.stream_icon || item.cover, posterShape: type === "tv" ? "landscape" : "poster"
                 }));
             } else {
