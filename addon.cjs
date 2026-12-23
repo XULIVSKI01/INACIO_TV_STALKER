@@ -22,6 +22,36 @@ function cleanTitle(title) {
     return title.replace(/\[.*?\]/g, '').replace(/\(.*\)/g, '').replace(/(S\d+|T\d+).*/i, '').replace(/(1080p|720p|4k|uhd|hdtv|x264|x265|hevc|dual|latino|legendado|multi|v1|v2)/gi, '').trim();
 }
 
+function asList(payload) {
+    if (payload == null) return [];
+    if (typeof payload === "string") {
+        try { return asList(JSON.parse(payload.replace(/\/\*[\s\S]*?\*\//g, "").trim())); }
+        catch (e) { return []; }
+    }
+    if (Array.isArray(payload)) return payload;
+    if (typeof payload !== "object") return [];
+    if (payload.js !== undefined) return asList(payload.js);
+    if (payload.data !== undefined && (Array.isArray(payload.data) || typeof payload.data === "object")) {
+        if (Array.isArray(payload.data)) return payload.data;
+        return Object.values(payload.data).filter(v => v && typeof v === "object");
+    }
+    return Object.values(payload).filter(v => v && typeof v === "object" && (
+        v.stream_id || v.series_id || v.category_id || v.category_name || v.name || v.title || v.cmd || v.id
+    ));
+}
+
+function stalkerPageInfo(payload) {
+    let body = payload;
+    if (typeof body === "string") {
+        try { body = JSON.parse(body.replace(/\/\*[\s\S]*?\*\//g, "").trim()); }
+        catch (e) { body = {}; }
+    }
+    const js = (body && body.js) ? body.js : (body || {});
+    const items = asList(payload).filter(i => i && (i.id || i.cmd || i.name || i.title || i.stream_id));
+    const total = parseInt(js.total_items, 10);
+    return { items, total: Number.isFinite(total) ? total : items.length };
+}
+
 async function parseM3U(url, config) {
     const res = await axios.get(url, {
         timeout: 15000,
@@ -115,7 +145,7 @@ const addon = {
                     const f = async (a) => { 
                         try {
                             const r = await axios.get(`${api}&action=${a}`, this.getAxiosOpts(l, { timeout: 5000 })); 
-                            return Array.isArray(r.data) ? r.data.map(g => g.category_name) : []; 
+                            return asList(r.data).map(g => g.category_name).filter(Boolean); 
                         } catch(e) { return []; }
                     };
                     const [c1, c2, c3] = await Promise.all([f('get_live_categories'), f('get_vod_categories'), f('get_series_categories')]);
@@ -256,13 +286,14 @@ const addon = {
                     if (effectiveGenre) {
                         const cAct = type === "tv" ? "get_live_categories" : (type === "movie" ? "get_vod_categories" : "get_series_categories");
                         const cRes = await axios.get(`${api}&action=${cAct}`, this.getAxiosOpts(config, {timeout: 5000}));
-                        const cat = (cRes.data || []).find(c => normalize(c.category_name) === normalize(effectiveGenre));
+                        const cat = asList(cRes.data).find(c => normalize(c.category_name) === normalize(effectiveGenre));
                         if (cat) act += `&category_id=${cat.category_id}`;
                     }
                     const res = await axios.get(`${api}&action=${act}`, this.getAxiosOpts(config, {timeout: 10000}));
-                    xtreamData = Array.isArray(res.data) ? res.data : [];
-                    catalogCache[cacheKey] = { data: xtreamData, lastUpdate: Date.now() };
-                }
+                    xtreamData = asList(res.data).filter(item => item && (item.stream_id || item.series_id || item.name || item.title));
+                    if (xtreamData.length > 0) {
+                        catalogCache[cacheKey] = { data: xtreamData, lastUpdate: Date.now() };
+                    }
                 metas = xtreamData.slice(skip, skip + 100).map(item => ({
                     id: `xlv:${lIdx}_${listSig}:${item.stream_id || item.series_id}${type === 'movie' ? '.' + (item.container_extension || 'mp4') : ''}:${encodeURIComponent(item.name || item.title)}:${encodeURIComponent(item.stream_icon || item.cover || '')}`,
                     name: item.name || item.title, type: type, poster: item.stream_icon || item.cover, posterShape: type === "tv" ? "landscape" : "poster"
@@ -276,87 +307,135 @@ const addon = {
                 const altApi = auth.apiAlt || null;
 
                 let catP = "";
-                if (effectiveGenre) {
-                    const actions = sType === "itv" ? ["get_genres", "get_categories"] : ["get_categories", "get_genres"];
-                    let cats = [];
-                    for (const act of actions) {
-                        try {
-                            let cRes;
-                            try {
-                                cRes = await axios.get(`${safeApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
-                            } catch (e) {
-                                if (altApi) cRes = await axios.get(`${altApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
-                                else continue;
-                            }
-                            const found = cRes.data?.js?.data || cRes.data?.js || [];
-                            const tempCats = Array.isArray(found) ? found : Object.values(found);
-                            if (tempCats.length > 0) { cats = tempCats; break; }
-                        } catch(e) { continue; }
-                    }
-                    const cat = cats.find(c => normalize(c.title || c.name) === normalize(effectiveGenre));
-                    if (cat) catP = sType === "itv" ? `&genre=${cat.id}` : `&category=${cat.id}`;
+if (effectiveGenre) {
+    const actions = sType === "itv" ? ["get_genres", "get_categories"] : ["get_categories", "get_genres"];
+    let cats = [];
+    for (const act of actions) {
+        try {
+            let cRes;
+            try {
+                cRes = await axios.get(`\( {safeApi}type= \){sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
+            } catch (e) {
+                if (altApi) cRes = await axios.get(`\( {altApi}type= \){sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
+                else continue;
+            }
+            const tempCats = asList(cRes.data).filter(c => c && (c.title || c.name || c.category_name));
+            if (tempCats.length > 0) { cats = tempCats; break; }
+        } catch (e) { continue; }
+    }
+    const cat = cats.find(c => normalize(c.title || c.name || c.category_name) === normalize(effectiveGenre));
+    if (cat) {
+        const cid = cat.id ?? cat.category_id ?? cat.genre_id ?? cat.number;
+        if (cid !== undefined && cid !== null && String(cid) !== "") {
+            catP = sType === "itv" ? `&genre=\( {cid}` : `&category= \){cid}`;
+        }
+    }
+}
+
+const fullKey = `stalker_full_\( {config.url}_ \){type}_\( {effectiveGenre || "all"}_ \){catP || "all"}`;
+const self = this;
+const baseQs = `&sortby=number&fav=0&hd=0&JsHttpRequest=1-0`;
+
+async function fetchStalkerPage(p, catQuery) {
+    const q = `type=\( {sType}&action=get_ordered_list \){catQuery}&p=\( {p} \){baseQs}`;
+    try {
+        let res;
+        try {
+            res = await axios.get(`\( {safeApi} \){q}`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
+        } catch (e) {
+            if (!altApi) return { items: [], total: 0 };
+            res = await axios.get(`\( {altApi} \){q}`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
+        }
+        return stalkerPageInfo(res.data);
+    } catch (e) {
+        return { items: [], total: 0 };
+    }
+}
+
+async function probeList() {
+    const star = sType === "itv" ? "&genre=*" : "&category=*";
+    const candidates = [];
+    if (catP) candidates.push(catP);
+    if (!candidates.includes(star)) candidates.push(star);
+    if (!candidates.includes("")) candidates.push("");
+
+    for (const q of candidates) {
+        for (const p of [1, 0]) {
+            const page = await fetchStalkerPage(p, q);
+            if (page.items.length > 0) return { catQuery: q, startPage: p, first: page.items };
+        }
+    }
+
+    if (type === "tv") {
+        try {
+            let res;
+            try {
+                res = await axios.get(`${safeApi}type=itv&action=get_all_channels&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 15000 }));
+            } catch (e) {
+                if (!altApi) throw e;
+                res = await axios.get(`${altApi}type=itv&action=get_all_channels&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 15000 }));
+            }
+            const all = stalkerPageInfo(res.data).items;
+            if (all.length) return { allAtOnce: true, first: all };
+        } catch (e) {}
+    }
+    return null;
+}
+
+let cached = catalogCache[fullKey];
+if (!cached || !cached.data || cached.data.length === 0 || (Date.now() - cached.lastUpdate > CACHE_TTL)) {
+    const probed = await probeList();
+    if (!probed) {
+        delete catalogCache[fullKey];
+        console.warn(`[STALKER] Lista vazia em \( {config.url} ( \){type}/${effectiveGenre || "*"})`);
+        return { metas: [] };
+    }
+    if (probed.allAtOnce) {
+        catalogCache[fullKey] = { data: probed.first, lastUpdate: Date.now(), complete: true };
+        cached = catalogCache[fullKey];
+        console.log(`[STALKER] get_all_channels: ${probed.first.length} itens`);
+    } else {
+        const { catQuery, startPage, first } = probed;
+        const rest = await Promise.all([1, 2, 3, 4].map(i => fetchStalkerPage(startPage + i, catQuery)));
+        const initial = first.concat(...rest.map(r => r.items));
+        catalogCache[fullKey] = {
+            data: initial,
+            lastUpdate: Date.now(),
+            complete: rest[rest.length - 1].items.length === 0,
+            catQuery,
+            startPage
+        };
+        cached = catalogCache[fullKey];
+        console.log(`[STALKER] ${initial.length} itens (página \( {startPage}, " \){catQuery || "sem género"}")`);
+
+        if (!cached.complete) {
+            (async () => {
+                const more = [];
+                for (let p = startPage + 5; p <= startPage + 50; p++) {
+                    const page = await fetchStalkerPage(p, catQuery);
+                    if (page.items.length === 0) break;
+                    more.push(...page.items);
+                    if (catalogCache[fullKey]) catalogCache[fullKey].data = initial.concat(more);
                 }
-
-                const sAct = "get_ordered_list";
-                const chCheckCat = type === "tv" ? "&force_ch_link_check=1" : "";
-                const fullKey = `stalker_full_${config.url}_${type}_${effectiveGenre || 'all'}`;
-
-                const self = this;
-                const fetchPage = async (p) => {
-                    try {
-                        let res;
-                        try {
-                            res = await axios.get(`${safeApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
-                        } catch (e) {
-                            if (altApi) {
-                                res = await axios.get(`${altApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
-                            } else return [];
-                        }
-                        const raw = res.data?.js?.data || res.data?.js || [];
-                        return (Array.isArray(raw) ? raw : Object.values(raw)).filter(i => i && (i.id || i.cmd));
-                    } catch(e) { return []; }
-                };
-
-                let cached = catalogCache[fullKey];
-                if (!cached || (Date.now() - cached.lastUpdate > CACHE_TTL)) {
-                    console.log(`[STALKER] A carregar páginas 1-5 em paralelo: ${type}/${effectiveGenre || 'all'}`);
-                    const [p1, p2, p3, p4, p5] = await Promise.all([fetchPage(1), fetchPage(2), fetchPage(3), fetchPage(4), fetchPage(5)]);
-                    const initial = [...p1, ...p2, ...p3, ...p4, ...p5];
-                    catalogCache[fullKey] = { data: initial, lastUpdate: Date.now(), complete: (p5.length === 0) };
-                    cached = catalogCache[fullKey];
-                    console.log(`[STALKER] Primeiras 5 páginas: ${initial.length} itens`);
-
-                    if (!cached.complete) {
-                        (async () => {
-                            const more = [];
-                            for (let p = 6; p <= 50; p++) {
-                                const items = await fetchPage(p);
-                                if (items.length === 0) break;
-                                more.push(...items);
-                                if (catalogCache[fullKey]) {
-                                    catalogCache[fullKey].data = initial.concat(more);
-                                }
-                            }
-                            if (catalogCache[fullKey]) {
-                                catalogCache[fullKey].complete = true;
-                                console.log(`[STALKER] Background completo: ${catalogCache[fullKey].data.length} itens totais`);
-                            }
-                        })();
-                    }
-                } else if (!cached.complete) {
-                    console.log(`[STALKER] Cache parcial: ${cached.data.length} itens (background a carregar)`);
+                if (catalogCache[fullKey]) {
+                    catalogCache[fullKey].complete = true;
+                    console.log(`[STALKER] Background completo: ${catalogCache[fullKey].data.length} itens`);
                 }
+            })();
+        }
+    }
+}
 
-                metas = (cached.data || []).slice(skip, skip + 100).map(m => {
-                    let targetId = m.cmd || m.id;
-                    return {
-                        id: `xlv:${lIdx}_${listSig}:${encodeURIComponent(targetId)}:${encodeURIComponent(m.name || m.title)}:${encodeURIComponent(m.logo || m.screenshot_uri || '')}`,
-                        name: m.name || m.title,
-                        type: type,
-                        poster: m.logo || m.screenshot_uri,
-                        posterShape: type === "tv" ? "landscape" : "poster"
-                    };
-                });
+metas = (cached.data || []).slice(skip, skip + 100).map(m => {
+    let targetId = m.cmd || m.id;
+    return {
+        id: `xlv:\( {lIdx}_ \){listSig}:\( {encodeURIComponent(targetId)}: \){encodeURIComponent(m.name || m.title)}:${encodeURIComponent(m.logo || m.screenshot_uri || "")}`,
+        name: m.name || m.title,
+        type: type,
+        poster: m.logo || m.screenshot_uri,
+        posterShape: type === "tv" ? "landscape" : "poster"
+    };
+});
             }
         } catch (e) { 
             console.error(`[CATALOG ERROR] Erro ao carregar catálogo:`, e.message); 
