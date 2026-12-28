@@ -530,64 +530,6 @@ async function refreshChannelUrl(configData, uuid) {
     return null;
 }
 
-// ============================================================
-// TTL TRACKER — aprende o TTL real de cada portal ao vivo
-// ============================================================
-if (!global.portalTTL) global.portalTTL = {};
-if (!global.portalStrategy) global.portalStrategy = {};
-if (!global.portalFailures) global.portalFailures = {};
-
-function portalKey(configData) {
-    try { return new URL(configData.url).host; }
-    catch(e) { return configData.url || 'unknown'; }
-}
-
-function observeTTL(portal, observed) {
-    if (!global.portalTTL[portal]) global.portalTTL[portal] = { samples: [], avg: 0 };
-    global.portalTTL[portal].samples.push(observed);
-    const s = global.portalTTL[portal].samples;
-    if (s.length > 5) s.shift();
-    global.portalTTL[portal].avg = Math.round(s.reduce((a,b) => a+b, 0) / s.length);
-    console.log(`[TTL] portal=${portal} avg=${global.portalTTL[portal].avg}s (amostra=${s.length})`);
-}
-
-function recordFailure(portal) {
-    if (!global.portalFailures[portal]) global.portalFailures[portal] = { count: 0, firstAt: Date.now() };
-    const f = global.portalFailures[portal];
-    if (Date.now() - f.firstAt > 30000) { f.count = 0; f.firstAt = Date.now(); }
-    f.count++;
-    if (f.count >= 3) {
-        const current = global.portalStrategy[portal] || 'hls-120';
-        const next = current === 'hls-120' ? 'hls-60' :
-                     current === 'hls-60'  ? 'hls-30' :
-                     current === 'hls-30'  ? 'fake-ts' : 'fake-ts';
-        global.portalStrategy[portal] = next;
-        console.log(`[ADAPT] portal=${portal} → estratégia alterada para ${next} (3 falhas em 30s)`);
-        f.count = 0;
-    }
-}
-
-function recordSuccess(portal) {
-    if (global.portalFailures[portal]) global.portalFailures[portal].count = 0;
-}
-
-function getAdaptiveCacheMs(portal, defaultMs) {
-    // 1. Estratégia aprendida por fallback (prioritária)
-    const st = global.portalStrategy[portal];
-    if (st === 'hls-30')  return 30000;
-    if (st === 'hls-60')  return 60000;
-    if (st === 'hls-120') return 90000;
-    if (st === 'fake-ts-refresh') return 15000;
-    if (st === 'fake-ts') return defaultMs;
-
-    // 2. TTL medido
-    const ttl = global.portalTTL[portal]?.avg || 0;
-    if (ttl === 0) return defaultMs;
-    if (ttl < 25)  return Math.max(ttl * 1000 - 5000, 8000);
-    if (ttl < 150) return Math.floor(ttl * 0.7 * 1000);
-    return defaultMs;
-}
-
 // ============ ROTA /meta/ — HÍBRIDA COM DETEÇÃO DE PLATAFORMA ============
 app.get("/meta/:config/:listIdx/:channelId", async (req, res) => {
     const { config, listIdx } = req.params;
@@ -613,9 +555,6 @@ const now = Date.now();
 if (!global.metaShield) global.metaShield = {};
 if (!global.hlsCache) global.hlsCache = {};
 if (!global.hlsStartTime) global.hlsStartTime = {};
-    // ✅ TTL tracker — portal + TTL observado (pode ser 0 se ainda não medido)
-const portal = portalKey(configData);
-const ttlObserved = global.portalTTL[portal]?.avg || 0;
     // ===== CAMINHO 1: my-i10 (URL final) =====
     if (isURLFinal) {
         // Aplica EXACTAMENTE o teu código de 60s
@@ -625,10 +564,9 @@ const ttlObserved = global.portalTTL[portal]?.avg || 0;
         if (!global.hlsCache) global.hlsCache = {};
         let freshUrl = null;
         
-        const cacheMs = getAdaptiveCacheMs(portal, 90000);
-        if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < cacheMs)) {
-           freshUrl = global.hlsCache[uuid].url;
-}
+        if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+            freshUrl = global.hlsCache[uuid].url;
+        }
         
         if (!freshUrl) {
             try {
@@ -641,21 +579,17 @@ const ttlObserved = global.portalTTL[portal]?.avg || 0;
                         const items = r.data?.js?.data || r.data?.js || [];
                         const found = items.find(i => String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) {
-                           freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                           global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
-                           recordSuccess(portal);                       // ✅ NOVO
-                           console.log(`[HLS] ✅ URL fresh para my-i10`);
-                           break;
-                       }
+                            freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                            global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                            console.log(`[HLS] ✅ URL fresh para my-i10`);
+                            break;
+                        }
                     }
                 }
             } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
         }
         
-        if (!freshUrl) {
-    recordFailure(portal);                       // ✅ NOVO
-    return res.status(502).send("Sem link");
-}
+        if (!freshUrl) return res.status(502).send("Sem link");
         
         try {
             res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
@@ -723,20 +657,13 @@ if (!global.metaShieldPending) global.metaShieldPending = {};
 if (global.metaShield[key] && now - global.metaShield[key] < 60000) {
     const redirectCount = global.metaShield[key + '_redirects'] || 0;
     const realUrl = global.metaShield[key + '_real'];
-    const sinceFirstRequest = now - global.metaShield[key];
-
+    
     if (redirectCount < 1 && realUrl) {
         global.metaShield[key + '_redirects'] = redirectCount + 1;
         console.log(`[META-SHIELD] Redirecionar #1 → portal (Tizen)`);
         return res.redirect(302, realUrl);
     }
-
-    // ✅ TTL retry — o player voltou porque o stream morreu.
-    // Só medimos aqui (redirect já feito, sinceFirstRequest > 3s).
-    if (redirectCount >= 1 && ttlObserved === 0 && sinceFirstRequest > 3000) {
-        observeTTL(portal, Math.round(sinceFirstRequest / 1000));
-    }
-
+    
     console.log(`[META-SHIELD] Tizen insistiu → fake TS`);
     const fakeTs = Buffer.alloc(188, 0);
     fakeTs[0] = 0x47;
@@ -777,18 +704,10 @@ const fetchPromise = (async () => {
                 global.metaShield[key] = Date.now();
                 global.metaShield[key + '_redirects'] = 0;
                 global.metaShield[key + '_real'] = u;
-                recordSuccess(portal);                 // ✅ NOVO
                 console.log(`[META-SHIELD] URL real guardado: ${u.substring(0, 70)}...`);
-            } else {
-                recordFailure(portal);                 // ✅ NOVO
             }
-        } else {
-            recordFailure(portal);                     // ✅ NOVO
         }
-    } catch(e) {
-        recordFailure(portal);                         // ✅ NOVO
-        console.log(`[META-SHIELD] Erro: ${e.message}`);
-    }
+    } catch(e) { console.log(`[META-SHIELD] Erro: ${e.message}`); }
 })();
 
 global.metaShieldPending[key] = fetchPromise;
