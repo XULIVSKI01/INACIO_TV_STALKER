@@ -91,19 +91,60 @@ for (const path of classicPaths) {
         let data = res.data;
         if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
         if (data?.js?.token) {
-            const token = data.js.token;
-            console.log(`[AUTH SUCCESS] Clássico funcionou em: ${path}`);
-            classicHeaders.Authorization = `Bearer ${token}`;
-            classicHeaders.Cookie += ` token=${token}; access_token=${token};`;
-            const result = {
-                api: `${classicBase}${path}?`,
-                apiAlt: `${classicBase}/server/load.php?`,
-                token,
-                authData: { sn: data.js.sn || classicHeaders.sn, headers: classicHeaders }
-            };
-            authCache.set(cacheKey, { data: result, timestamp: Date.now() });
-            return result;
-        }
+    const token = data.js.token;
+    console.log(`[AUTH SUCCESS] Servidor enganado em: ${path}`);
+    universalHeaders.Authorization = `Bearer ${token}`;
+    universalHeaders.Cookie += ` token=${token}; access_token=${token};`;
+
+    // ===== PASSO 1: challenge =====
+    let challengeToken = null;
+    try {
+        const chUrl = `${fullUrl}type=stb&action=challenge&token=${encodeURIComponent(token)}&JsHttpRequest=1-0`;
+        const chRes = await axios.get(chUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
+        let chData = chRes.data;
+        if (typeof chData === 'string') chData = JSON.parse(chData.replace(/\/\*[\s\S]*?\*\//g, "").trim());
+        challengeToken = chData?.js?.challenge || chData?.js?.token || null;
+        console.log(`[CHALLENGE] ${challengeToken ? 'recebido' : 'sem challenge'}`);
+    } catch(e) { console.log(`[CHALLENGE] erro: ${e.message}`); }
+
+    // ===== PASSO 2: profile-status =====
+    let profileStatus = null;
+    try {
+        const psUrl = `${fullUrl}type=stb&action=get_profile&token=${encodeURIComponent(token)}&JsHttpRequest=1-0`;
+        const psRes = await axios.get(psUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
+        let psData = psRes.data;
+        if (typeof psData === 'string') psData = JSON.parse(psData.replace(/\/\*[\s\S]*?\*\//g, "").trim());
+        profileStatus = psData?.js?.status;
+        console.log(`[PROFILE-STATUS] status=${profileStatus} (0=ativo)`);
+    } catch(e) { console.log(`[PROFILE-STATUS] erro: ${e.message}`); }
+
+    // ===== PASSO 3: get_profile com 7 headers completos =====
+    const profileHeaders = {
+        ...universalHeaders,
+        'stb_type': 'MAG250',
+        'hw_version': '2.18-r14-pub-250',
+        'image_version': '218',
+        'ver': '4.3.4 (build 01)',
+        'metrics': '{}',
+        'api_signature': crypto.createHash('md5').update(mac + token).digest('hex'),
+        'prehash': challengeToken || '',
+        'X-Prehash-Signature': challengeToken ? crypto.createHash('sha1').update(challengeToken + mac).digest('hex') : ''
+    };
+    try {
+        const profUrl = `${fullUrl}type=stb&action=get_profile&token=${encodeURIComponent(token)}&JsHttpRequest=1-0`;
+        const profRes = await axios.get(profUrl, getAxiosOpts(config, { headers: profileHeaders, timeout: 5000 }, proxyUrl));
+        console.log(`[PROFILE] HTTP=${profRes.status} len=${(profRes.data || '').toString().length}`);
+    } catch(e) { console.log(`[PROFILE] erro: ${e.message}`); }
+
+    const result = {
+        api: fullUrl,
+        apiAlt: fullUrl.replace(/\/[^\/]+$/, '/server/load.php?'),
+        token,
+        authData: { sn: data.js.sn || deviceId.substring(0, 13), headers: profileHeaders }
+    };
+    authCache.set(cacheKey, { data: result, timestamp: Date.now() });
+    return result;
+}
     } catch (e) {
         console.warn(`[AUTH SCAN] Clássico recusado em ${path} (${e.message})`);
     }
