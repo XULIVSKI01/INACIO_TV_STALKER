@@ -561,16 +561,12 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
     if (!global.hlsCache) global.hlsCache = {};
-    if (!global.hlsStartTime) global.hlsStartTime = {};
-    if (!global.hlsDiscCounter) global.hlsDiscCounter = {};
-
-    const SEGMENT_DURATION = 15;    // 15s por segmento (era 60)
-    const CACHE_TTL = 25000;        // URL roda a cada 25s (era 90s)
-
     let freshUrl = null;
     let rotated = false;
+    let sourceMethod = 'cache';
 
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < CACHE_TTL)) {
+    // Cache curto: 20s
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 20000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -578,19 +574,24 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // 1) create_link primeiro — é isto que ROTA o token
+                // 1) create_link — mas só aceitar se for URL completa
                 try {
                     const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
                     const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
                     const createdUrl = extractUrlFix(linkRes.data?.js);
-                    if (createdUrl) {
+
+                    // ✅ FIX: só aceitar se for URL http(s) completa
+                    if (createdUrl && (createdUrl.startsWith('http://') || createdUrl.startsWith('https://'))) {
                         rotated = (createdUrl !== cleanCmd);
+                        sourceMethod = 'create_link';
                         freshUrl = createdUrl;
-                        console.log(`[HLS] create_link ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}`);
+                        console.log(`[HLS] create_link ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}: ${createdUrl.substring(0, 80)}`);
+                    } else {
+                        console.log(`[HLS] create_link devolveu token parcial (${String(createdUrl).substring(0, 30)}), a usar fallback`);
                     }
                 } catch(e) { console.log(`[HLS] create_link err: ${e.message}`); }
 
-                // 2) Fallback get_ordered_list
+                // 2) Fallback get_ordered_list — devolve cmd completo
                 if (!freshUrl) {
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 5; p++) {
@@ -600,6 +601,9 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
                         const found = items.find(i => String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) {
                             freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                            sourceMethod = 'get_ordered_list';
+                            rotated = (freshUrl !== cleanCmd);
+                            console.log(`[HLS] get_ordered_list: ${freshUrl.substring(0, 80)}`);
                             break;
                         }
                     }
@@ -612,37 +616,43 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    // Sequências
+    // ✅ TRICK: 3 segmentos com query param distinto → força AVPlay a reconectar
     if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = now;
+    if (!global.hlsDiscSeq) global.hlsDiscSeq = {};
+    if (global.hlsDiscSeq[uuid] === undefined) global.hlsDiscSeq[uuid] = 0;
+    if (rotated) global.hlsDiscSeq[uuid]++;
+
+    const SEG_DURATION = 15;              // 15s por segmento
+    const SEGMENTS_PER_LIST = 3;          // 3 segmentos por m3u8
     const elapsed = Math.floor((now - global.hlsStartTime[uuid]) / 1000);
-    const currentSeq = Math.floor(elapsed / SEGMENT_DURATION);
-    if (global.hlsDiscCounter[uuid] === undefined) global.hlsDiscCounter[uuid] = 0;
-    if (rotated) global.hlsDiscCounter[uuid]++;
-    const discSeq = global.hlsDiscCounter[uuid];
+    const currentSeq = Math.floor(elapsed / SEG_DURATION);
+    const discSeq = global.hlsDiscSeq[uuid];
 
-    // Força o URL a ser "diferente" em cada refresh (mesmo com cache hit)
-    const segUrl = freshUrl + (freshUrl.includes('?') ? '&' : '?') + `_hls=${uuid}_${currentSeq}`;
+    const buildSegUrl = (offset) => {
+        const sep = freshUrl.includes('?') ? '&' : '?';
+        const globalIdx = currentSeq * SEGMENTS_PER_LIST + offset;
+        return `${freshUrl}${sep}_hls=${uuid}_${globalIdx}`;
+    };
 
-    const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * SEGMENT_DURATION * 1000)).toISOString();
-
-    const m3u8 = `#EXTM3U
+    let m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:${SEGMENT_DURATION}
-#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-TARGETDURATION:${SEG_DURATION}
+#EXT-X-MEDIA-SEQUENCE:${currentSeq * SEGMENTS_PER_LIST}
 #EXT-X-DISCONTINUITY-SEQUENCE:${discSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
-#EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXT-X-DISCONTINUITY
-#EXTINF:${SEGMENT_DURATION}.0,
-${segUrl}`;
+`;
+    for (let i = 0; i < SEGMENTS_PER_LIST; i++) {
+        if (i === 0 && rotated) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+        m3u8 += `#EXTINF:${SEG_DURATION}.0,\n${buildSegUrl(i)}\n`;
+    }
 
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    console.log(`[HLS] seq=${currentSeq} disc=${discSeq} ${rotated ? 'ROTATED' : 'cached'}`);
+    console.log(`[HLS] seq=${currentSeq * SEGMENTS_PER_LIST} disc=${discSeq} source=${sourceMethod}`);
     return res.send(m3u8);
-   }
+}
 
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
