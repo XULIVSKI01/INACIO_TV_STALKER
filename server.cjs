@@ -592,19 +592,24 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
         if (!freshUrl) return res.status(502).send("Sem link");
         
         try {
-            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            
-            if (!global.hlsStartTime) global.hlsStartTime = {};
-            if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
-            
-            const elapsedMs = Date.now() - global.hlsStartTime[uuid];
-            const elapsedSeconds = Math.floor(elapsedMs / 1000);
-            const currentSeq = Math.floor(elapsedSeconds / 60);
-            const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Access-Control-Allow-Origin', '*');
 
-            const m3u8 = `#EXTM3U
+    if (!global.hlsStartTime) global.hlsStartTime = {};
+    if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+
+    // ✅ Deteção: my-i10 (hash) vs golkik (URL com ?ino=)
+    const isHashStyle = /\/play\/link\/[a-f0-9-]{8,}/i.test(cleanCmd);
+
+    if (isHashStyle) {
+        // my-i10 — comportamento ATUAL (funciona, NÃO MEXER)
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
+        const currentSeq = Math.floor(elapsedSeconds / 60);
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
+
+        const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:60
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
@@ -613,13 +618,37 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXTINF:60.0,
 ${freshUrl}`;
-            
-            console.log(`[HLS] seq=${currentSeq} → my-i10`);
-            return res.send(m3u8);
-        } catch(e) {
-            console.log(`[HLS] Erro: ${e.message}`);
-            if (!res.headersSent) return res.status(500).end();
-        }
+
+        console.log(`[HLS] seq=${currentSeq} → my-i10`);
+        return res.send(m3u8);
+    }
+
+    // golkik (URL determinístico) — segmentos curtos com cache-buster
+    // Cada segmento = nova ligação ao servidor → sessão fresca (evita TTL 120s)
+    const SEG_DUR = 4;
+    const SEGS = 8;
+    const elapsedSec = Math.floor((Date.now() - global.hlsStartTime[uuid]) / 1000);
+    const seq = Math.floor(elapsedSec / SEG_DUR);
+
+    let m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:${SEG_DUR}
+#EXT-X-MEDIA-SEQUENCE:${seq}
+#EXT-X-INDEPENDENT-SEGMENTS
+`;
+    for (let i = seq; i < seq + SEGS; i++) {
+        const u = new URL(freshUrl);
+        u.searchParams.set("_s", String(i));
+        if (i !== seq) m3u8 += `#EXT-X-DISCONTINUITY\n`;
+        m3u8 += `#EXTINF:${SEG_DUR}.0,\n${u.toString()}\n`;
+    }
+
+    console.log(`[HLS] seq=${seq} (${SEGS}x${SEG_DUR}s) → golkik-style`);
+    return res.send(m3u8);
+} catch(e) {
+    console.log(`[HLS] Erro: ${e.message}`);
+    if (!res.headersSent) return res.status(500).end();
+}
     }
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
