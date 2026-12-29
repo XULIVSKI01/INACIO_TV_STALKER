@@ -272,9 +272,9 @@ const addon = {
                 const auth = await this.authenticate(config);
                 if (!auth) return { metas: [] };
 
-                const safeApi = auth.api;
-                const altApi = auth.apiAlt || null;
-
+                const safeApi = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&`;
+                const altApi = auth.apiAlt ? `${auth.apiAlt}sn=${auth.authData.sn}&token=${auth.token}&` : null;
+               
                 let catP = "";
                 if (effectiveGenre) {
                     const actions = sType === "itv" ? ["get_genres", "get_categories"] : ["get_categories", "get_genres"];
