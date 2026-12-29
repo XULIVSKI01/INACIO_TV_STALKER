@@ -561,11 +561,16 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
 
     if (!global.hlsCache) global.hlsCache = {};
+    if (!global.hlsStartTime) global.hlsStartTime = {};
+    if (!global.hlsDiscCounter) global.hlsDiscCounter = {};
+
+    const SEGMENT_DURATION = 15;    // 15s por segmento (era 60)
+    const CACHE_TTL = 25000;        // URL roda a cada 25s (era 90s)
+
     let freshUrl = null;
     let rotated = false;
 
-    // TTL de 25s — menos que TARGETDURATION (30s) e muito menos que o TTL do CDN (~120s)
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 25000)) {
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < CACHE_TTL)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -573,21 +578,19 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // 1) TENTAR CREATE_LINK PRIMEIRO — é isto que roda o token
+                // 1) create_link primeiro — é isto que ROTA o token
                 try {
                     const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
                     const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
-                    let createdUrl = extractUrlFix(linkRes.data?.js);
+                    const createdUrl = extractUrlFix(linkRes.data?.js);
                     if (createdUrl) {
                         rotated = (createdUrl !== cleanCmd);
-                        console.log(`[HLS] CreateLink ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}: ${createdUrl.substring(0, 80)}`);
                         freshUrl = createdUrl;
+                        console.log(`[HLS] create_link ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}`);
                     }
-                } catch(e) {
-                    console.log(`[HLS] create_link err: ${e.message}`);
-                }
+                } catch(e) { console.log(`[HLS] create_link err: ${e.message}`); }
 
-                // 2) Fallback: get_ordered_list (se create_link falhou)
+                // 2) Fallback get_ordered_list
                 if (!freshUrl) {
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 5; p++) {
@@ -597,50 +600,49 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
                         const found = items.find(i => String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) {
                             freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                            console.log(`[HLS] GetOrderedList fallback: ${freshUrl.substring(0, 80)}`);
                             break;
                         }
                     }
                 }
 
-                if (freshUrl) {
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
-                }
+                if (freshUrl) global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
     }
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    try {
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Access-Control-Allow-Origin', '*');
+    // Sequências
+    if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = now;
+    const elapsed = Math.floor((now - global.hlsStartTime[uuid]) / 1000);
+    const currentSeq = Math.floor(elapsed / SEGMENT_DURATION);
+    if (global.hlsDiscCounter[uuid] === undefined) global.hlsDiscCounter[uuid] = 0;
+    if (rotated) global.hlsDiscCounter[uuid]++;
+    const discSeq = global.hlsDiscCounter[uuid];
 
-        if (!global.hlsStartTime) global.hlsStartTime = {};
-        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+    // Força o URL a ser "diferente" em cada refresh (mesmo com cache hit)
+    const segUrl = freshUrl + (freshUrl.includes('?') ? '&' : '?') + `_hls=${uuid}_${currentSeq}`;
 
-        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
-        const elapsedSeconds = Math.floor(elapsedMs / 1000);
-        const currentSeq = Math.floor(elapsedSeconds / 30);   // 30s (era 60)
-        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 30000)).toISOString();
+    const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * SEGMENT_DURATION * 1000)).toISOString();
 
-        const m3u8 = `#EXTM3U
+    const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:30
+#EXT-X-TARGETDURATION:${SEGMENT_DURATION}
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-DISCONTINUITY-SEQUENCE:${discSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:30.0,
-${freshUrl}`;
+#EXT-X-DISCONTINUITY
+#EXTINF:${SEGMENT_DURATION}.0,
+${segUrl}`;
 
-        console.log(`[HLS] seq=${currentSeq} (${rotated ? 'rotated' : 'same'}) → my-i10`);
-        return res.send(m3u8);
-    } catch(e) {
-        console.log(`[HLS] Erro: ${e.message}`);
-        if (!res.headersSent) return res.status(500).end();
-    }
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    console.log(`[HLS] seq=${currentSeq} disc=${discSeq} ${rotated ? 'ROTATED' : 'cached'}`);
+    return res.send(m3u8);
+   }
 }
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
