@@ -562,11 +562,9 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
 
     if (!global.hlsCache) global.hlsCache = {};
     let freshUrl = null;
-    let rotated = false;
-    let sourceMethod = 'cache';
 
-    // Cache curto: 20s
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 20000)) {
+    // Cache 45s (era 90s) — para tentar sempre novo URL
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -574,26 +572,23 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                // 1) create_link — mas só aceitar se for URL completa
+                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
+
+                // 1) Tentar create_link mas só aceitar URL completa (evita o bug do token parcial)
                 try {
                     const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
-                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
-                    const createdUrl = extractUrlFix(linkRes.data?.js);
-
-                    // ✅ FIX: só aceitar se for URL http(s) completa
-                    if (createdUrl && (createdUrl.startsWith('http://') || createdUrl.startsWith('https://'))) {
-                        rotated = (createdUrl !== cleanCmd);
-                        sourceMethod = 'create_link';
-                        freshUrl = createdUrl;
-                        console.log(`[HLS] create_link ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}: ${createdUrl.substring(0, 80)}`);
+                    const linkRes = await axios.get(linkUrl, opts);
+                    const cUrl = extractUrlFix(linkRes.data?.js);
+                    if (cUrl && (cUrl.startsWith('http://') || cUrl.startsWith('https://'))) {
+                        freshUrl = cUrl;
+                        console.log(`[HLS] create_link OK: ${cUrl.substring(0, 70)}`);
                     } else {
-                        console.log(`[HLS] create_link devolveu token parcial (${String(createdUrl).substring(0, 30)}), a usar fallback`);
+                        console.log(`[HLS] create_link devolveu token parcial — ignorado, a usar fallback`);
                     }
                 } catch(e) { console.log(`[HLS] create_link err: ${e.message}`); }
 
-                // 2) Fallback get_ordered_list — devolve cmd completo
+                // 2) Fallback get_ordered_list (o que sempre funcionou)
                 if (!freshUrl) {
-                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 5; p++) {
                         const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
                         const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
@@ -601,9 +596,7 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
                         const found = items.find(i => String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) {
                             freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                            sourceMethod = 'get_ordered_list';
-                            rotated = (freshUrl !== cleanCmd);
-                            console.log(`[HLS] get_ordered_list: ${freshUrl.substring(0, 80)}`);
+                            console.log(`[HLS] ✅ URL via get_ordered_list`);
                             break;
                         }
                     }
@@ -616,41 +609,37 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    // ✅ TRICK: 3 segmentos com query param distinto → força AVPlay a reconectar
+    // ✅ TRICK: multi-segmento com query param ÚNICO em cada segmento
+    // Cada segmento = URL diferente (para o AVPlay) → nova conexão ao CDN
+    const SEG_DUR = 20;
+    const SEGS_PER_LIST = 3;
+
+    if (!global.hlsStartTime) global.hlsStartTime = {};
     if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = now;
-    if (!global.hlsDiscSeq) global.hlsDiscSeq = {};
-    if (global.hlsDiscSeq[uuid] === undefined) global.hlsDiscSeq[uuid] = 0;
-    if (rotated) global.hlsDiscSeq[uuid]++;
 
-    const SEG_DURATION = 15;              // 15s por segmento
-    const SEGMENTS_PER_LIST = 3;          // 3 segmentos por m3u8
     const elapsed = Math.floor((now - global.hlsStartTime[uuid]) / 1000);
-    const currentSeq = Math.floor(elapsed / SEG_DURATION);
-    const discSeq = global.hlsDiscSeq[uuid];
-
-    const buildSegUrl = (offset) => {
-        const sep = freshUrl.includes('?') ? '&' : '?';
-        const globalIdx = currentSeq * SEGMENTS_PER_LIST + offset;
-        return `${freshUrl}${sep}_hls=${uuid}_${globalIdx}`;
-    };
+    const currentSeq = Math.floor(elapsed / SEG_DUR);
+    const segBase = currentSeq * SEGS_PER_LIST;
 
     let m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:${SEG_DURATION}
-#EXT-X-MEDIA-SEQUENCE:${currentSeq * SEGMENTS_PER_LIST}
-#EXT-X-DISCONTINUITY-SEQUENCE:${discSeq}
+#EXT-X-TARGETDURATION:${SEG_DUR}
+#EXT-X-MEDIA-SEQUENCE:${segBase}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-INDEPENDENT-SEGMENTS
 `;
-    for (let i = 0; i < SEGMENTS_PER_LIST; i++) {
-        if (i === 0 && rotated) m3u8 += `#EXT-X-DISCONTINUITY\n`;
-        m3u8 += `#EXTINF:${SEG_DURATION}.0,\n${buildSegUrl(i)}\n`;
+
+    for (let i = 0; i < SEGS_PER_LIST; i++) {
+        const segIdx = segBase + i;
+        const sep = freshUrl.includes('?') ? '&' : '?';
+        const segUrl = `${freshUrl}${sep}_hls=${uuid.substring(0,8)}_${segIdx}`;
+        m3u8 += `#EXTINF:${SEG_DUR}.0,\n${segUrl}\n`;
     }
 
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    console.log(`[HLS] seq=${currentSeq * SEGMENTS_PER_LIST} disc=${discSeq} source=${sourceMethod}`);
+    console.log(`[HLS] seq=${segBase} (${SEGS_PER_LIST}×${SEG_DUR}s) → my-i10`);
     return res.send(m3u8);
 }
 
