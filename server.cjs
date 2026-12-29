@@ -1869,4 +1869,164 @@ seriesCategories = seriesCategories.filter(cat => !isUndesired(cat));
     }
 });
 
+// ============ DIAG: testar formas de forçar novo link ============
+app.get("/diag/refresh/:config/:listIdx/:channelId", async (req, res) => {
+    try {
+        const { config, listIdx, channelId } = req.params;
+        const lists = addon.parseConfig(config);
+        const cd = lists[parseInt(listIdx)];
+        if (!cd) return res.json({ error: 'list_not_found' });
+        if (cd.type !== 'stalker') return res.json({ error: 'not_stalker', type: cd.type });
+
+        const stalkerCmd = decodeURIComponent(channelId);
+        const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+        const originalCmd = cleanCmd;
+        const originalTokenMatch = originalCmd.match(/play\/link\/(in0-[^?]+)/i);
+        const originalToken = originalTokenMatch ? originalTokenMatch[1] : originalCmd;
+
+        const results = [];
+        const pushResult = (name, url, extra = {}) => {
+            const isUrl = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+            const sameAsOriginal = url === originalCmd;
+            // Verifica se tem token novo (diferente do original)
+            let tokenChanged = null;
+            if (isUrl) {
+                const m = url.match(/play\/link\/(in0-[^?]+)/i);
+                tokenChanged = m ? (m[1] !== originalToken) : null;
+            }
+            results.push({
+                method: name,
+                ok: isUrl,
+                same_as_original: sameAsOriginal,
+                token_changed: tokenChanged,
+                url_preview: isUrl ? url.substring(0, 100) : (typeof url === 'string' ? url.substring(0, 80) : String(url)),
+                ...extra
+            });
+        };
+
+        // Autentica uma vez
+        const auth = await engine.authenticate(cd, cd.proxy);
+        if (!auth) return res.json({ error: 'auth_failed' });
+        const opts = engine.getAxiosOpts(cd, { headers: auth.authData.headers, timeout: 8000 });
+
+        // Helper: corre uma variante e apanha erros
+        const run = async (name, fn) => {
+            try {
+                const out = await fn();
+                pushResult(name, out);
+            } catch (e) {
+                results.push({ method: name, error: e.message });
+            }
+        };
+
+        // 1) Reautenticar e create_link com cmd
+        await run('reauth+create_link', async () => {
+            const auth2 = await engine.authenticate({ ...cd, _forceReauth: true }, cd.proxy);
+            const linkUrl = `${auth2.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth2.authData.sn}&token=${auth2.token}&JsHttpRequest=1-xml`;
+            const r = await axios.get(linkUrl, engine.getAxiosOpts(cd, { headers: auth2.authData.headers, timeout: 8000 }));
+            const js = r.data?.js;
+            // Se vier play_token, anexa info
+            const extra = js?.play_token ? { play_token: js.play_token } : {};
+            const u = extractUrlFix(js);
+            return u;
+        });
+
+        // 2) create_link com force_ch_link_check=1
+        await run('create_link+force_ch_link_check', async () => {
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&force_ch_link_check=1&JsHttpRequest=1-xml`;
+            const r = await axios.get(linkUrl, opts);
+            return extractUrlFix(r.data?.js);
+        });
+
+        // 3) create_link com long_lived=1
+        await run('create_link+long_lived', async () => {
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
+            const r = await axios.get(linkUrl, opts);
+            return extractUrlFix(r.data?.js);
+        });
+
+        // 4) create_link com long_lived+force
+        await run('create_link+long_lived+force', async () => {
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&force_ch_link_check=1&JsHttpRequest=1-xml`;
+            const r = await axios.get(linkUrl, opts);
+            return extractUrlFix(r.data?.js);
+        });
+
+        // 5) create_link com video_id em vez de cmd
+        const videoIdMatch = cleanCmd.match(/\/(\d+)_?$/);
+        if (videoIdMatch) {
+            await run('create_link+video_id', async () => {
+                const linkUrl = `${auth.api}type=itv&action=create_link&video_id=${encodeURIComponent(videoIdMatch[1])}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
+                const r = await axios.get(linkUrl, opts);
+                return extractUrlFix(r.data?.js);
+            });
+        }
+
+        // 6) get_ordered_list com force_ch_link_check (páginas 1-5)
+        await run('get_ordered_list+force', async () => {
+            const ids = [originalToken];
+            for (let p = 1; p <= 5; p++) {
+                const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
+                const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
+                const items = r.data?.js?.data || r.data?.js || [];
+                const found = items.find(i => {
+                    const c = String(i.cmd || '');
+                    return ids.some(id => c.includes(id));
+                });
+                if (found && found.cmd) {
+                    return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                }
+            }
+            return null;
+        });
+
+        // 7) get_ordered_list com force + genre do canal
+        await run('get_ordered_list+force+genre', async () => {
+            // primeiro tenta encontrar o genre do canal
+            let genreId = null;
+            for (let p = 1; p <= 5 && !genreId; p++) {
+                const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
+                const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
+                const items = r.data?.js?.data || r.data?.js || [];
+                const found = items.find(i => String(i.cmd || '').includes(originalToken));
+                if (found && found.tv_genre_id) genreId = found.tv_genre_id;
+            }
+            if (!genreId) return null;
+            for (let p = 1; p <= 5; p++) {
+                const q = `type=itv&action=get_ordered_list&genre=${genreId}&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
+                const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
+                const items = r.data?.js?.data || r.data?.js || [];
+                const found = items.find(i => String(i.cmd || '').includes(originalToken));
+                if (found && found.cmd) return found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+            }
+            return null;
+        });
+
+        // 8) Endpoint alternativo stalker2.php
+        await run('endpoint_stalker2+create_link', async () => {
+            const alt = (auth.apiAlt || auth.api).replace('portal.php', 'stalker2.php').replace('server/load.php', 'stalker2.php');
+            const linkUrl = `${alt}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
+            const r = await axios.get(linkUrl, engine.getAxiosOpts(cd, { headers: auth.authData.headers, timeout: 8000 }));
+            return extractUrlFix(r.data?.js);
+        });
+
+        // 9) get_all_channels com force
+        await run('get_all_channels+force', async () => {
+            const q = `type=itv&action=get_all_channels&force_ch_link_check=1&JsHttpRequest=1-xml`;
+            const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
+            const items = r.data?.js?.data || r.data?.js || [];
+            const found = items.find(i => String(i.cmd || '').includes(originalToken));
+            return found ? found.cmd : null;
+        });
+
+        res.json({
+            original_cmd: originalCmd.substring(0, 120),
+            original_token: originalToken,
+            results
+        });
+    } catch (e) {
+        res.json({ error: e.message });
+    }
+});
+
 app.listen(PORT, "0.0.0.0", () => console.log(`🚀 Addon Online na porta ${PORT}`));
