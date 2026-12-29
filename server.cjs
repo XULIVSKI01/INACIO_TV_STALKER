@@ -562,13 +562,12 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
 
     if (!global.hlsCache) global.hlsCache = {};
     if (!global.hlsStartTime) global.hlsStartTime = {};
-    if (!global.hlsKeepAlive) global.hlsKeepAlive = {};
 
     let freshUrl = null;
     let sourceMethod = 'cache';
 
-    // Cache 30s — antes do CDN cortar
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 30000)) {
+    // Cache 90s
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
         freshUrl = global.hlsCache[uuid].url;
     }
 
@@ -578,7 +577,7 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
             if (auth) {
                 const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
 
-                // 1) create_link PRIMEIRO — mas só aceitar URL http(s) completa
+                // 1) create_link — só aceitar URL completa
                 try {
                     const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
                     const linkRes = await axios.get(linkUrl, opts);
@@ -593,7 +592,7 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
                     }
                 } catch(e) { console.log(`[HLS] create_link err: ${e.message}`); }
 
-                // 2) Fallback get_ordered_list (devolve cmd completo)
+                // 2) Fallback get_ordered_list
                 if (!freshUrl) {
                     for (let p = 1; p <= 5; p++) {
                         const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
@@ -608,57 +607,37 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
                     }
                 }
 
-                if (freshUrl) {
-                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
-
-                    // Per-stream keep-alive: garante sessão MAG viva enquanto canal está aberto
-                    if (!global.hlsKeepAlive[uuid]) {
-                        global.hlsKeepAlive[uuid] = setInterval(async () => {
-                            try {
-                                const a = await engine.authenticate(configData, configData.proxy);
-                                if (a) {
-                                    const url = `${a.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${a.authData.sn}&token=${a.token}&JsHttpRequest=1-xml`;
-                                    await axios.get(url, engine.getAxiosOpts(configData, { headers: a.authData.headers, timeout: 4000 })).catch(() => {});
-                                    console.log(`[HLS-KEEPALIVE] ${uuid.slice(0, 10)}...`);
-                                }
-                            } catch(e) {}
-                        }, 90000);  // 90s — antes do CDN cortar
-                    }
-                }
+                if (freshUrl) global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
     }
 
     if (!freshUrl) return res.status(502).send("Sem link");
 
-    // ============ FAKE HLS COM SEGMENTOS FINITOS ============
-    // Cada segmento tem URL ÚNICO → AVPlay abre nova ligação ao CDN
-    const SEG_DUR = 15;             // 15s por segmento
-    const SEGS_PER_LIST = 4;        // 4 × 15s = 60s por m3u8
+    // ===== 1 segmento longo (100s) — reabre só antes dos 128s do CDN =====
+    const SEG_DUR = 100;
 
     if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = now;
     const elapsed = Math.floor((now - global.hlsStartTime[uuid]) / 1000);
     const currentSeq = Math.floor(elapsed / SEG_DUR);
 
-    let m3u8 = `#EXTM3U
+    const sep = freshUrl.includes('?') ? '&' : '?';
+    const segUrl = `${freshUrl}${sep}_hls=${uuid.slice(0, 8)}_${currentSeq}`;
+
+    const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:${SEG_DUR}
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:${SEG_DUR}.0,
+${segUrl}
 `;
-
-    for (let i = 0; i < SEGS_PER_LIST; i++) {
-        const segIdx = currentSeq + i;
-        const sep = freshUrl.includes('?') ? '&' : '?';
-        const segUrl = `${freshUrl}${sep}_hls=${uuid.slice(0, 8)}_${segIdx}`;
-        m3u8 += `#EXTINF:${SEG_DUR}.0,\n${segUrl}\n`;
-    }
 
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    console.log(`[HLS] seq=${currentSeq} × ${SEGS_PER_LIST} segs (${sourceMethod}) → my-i10`);
+    console.log(`[HLS] seq=${currentSeq} segDur=${SEG_DUR} (${sourceMethod}) → my-i10`);
     return res.send(m3u8);
 }
 
