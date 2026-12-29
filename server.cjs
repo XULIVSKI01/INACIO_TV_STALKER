@@ -60,7 +60,7 @@ async function sendKeepAlive(list) {
         const auth = await engine.authenticate(list, list.proxy);
         if (!auth || !auth.api || !auth.token) return false;
 
-        const url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
+        const url = `${auth.api}type=stb&action=get_events&event_active_id=0&init=0&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
         const res = await axios.get(url, engine.getAxiosOpts(list, {
             headers: auth.authData.headers,
             timeout: 4000
@@ -511,7 +511,7 @@ async function refreshChannelUrl(configData, uuid) {
         const promises = [];
         for (let p = 1; p <= 5; p++) {
             promises.push(
-                axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`, opts)
+                axios.get(`${auth.api}type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`, opts)
                     .then(r => r.data?.js?.data || r.data?.js || [])
                     .catch(() => [])
             );
@@ -557,92 +557,70 @@ if (!global.hlsCache) global.hlsCache = {};
 if (!global.hlsStartTime) global.hlsStartTime = {};
     // ===== CAMINHO 1: my-i10 (URL final) =====
     if (isURLFinal) {
-    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
-
-    if (!global.hlsCache) global.hlsCache = {};
-    let freshUrl = null;
-
-    // Cache 45s (era 90s) — para tentar sempre novo URL
-    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 45000)) {
-        freshUrl = global.hlsCache[uuid].url;
-    }
-
-    if (!freshUrl) {
-        try {
-            const auth = await engine.authenticate(configData, configData.proxy);
-            if (auth) {
-                const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
-
-                // 1) Tentar create_link mas só aceitar URL completa (evita o bug do token parcial)
-                try {
-                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
-                    const linkRes = await axios.get(linkUrl, opts);
-                    const cUrl = extractUrlFix(linkRes.data?.js);
-                    if (cUrl && (cUrl.startsWith('http://') || cUrl.startsWith('https://'))) {
-                        freshUrl = cUrl;
-                        console.log(`[HLS] create_link OK: ${cUrl.substring(0, 70)}`);
-                    } else {
-                        console.log(`[HLS] create_link devolveu token parcial — ignorado, a usar fallback`);
-                    }
-                } catch(e) { console.log(`[HLS] create_link err: ${e.message}`); }
-
-                // 2) Fallback get_ordered_list (o que sempre funcionou)
-                if (!freshUrl) {
+        // Aplica EXACTAMENTE o teu código de 60s
+        const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+        const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+        
+        if (!global.hlsCache) global.hlsCache = {};
+        let freshUrl = null;
+        
+        if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
+            freshUrl = global.hlsCache[uuid].url;
+        }
+        
+        if (!freshUrl) {
+            try {
+                const auth = await engine.authenticate(configData, configData.proxy);
+                if (auth) {
+                    const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 5; p++) {
-                        const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
+                        const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-0`;
                         const r = await axios.get(`${auth.api}${q}`, opts).catch(() => ({}));
                         const items = r.data?.js?.data || r.data?.js || [];
                         const found = items.find(i => String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) {
                             freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                            console.log(`[HLS] ✅ URL via get_ordered_list`);
+                            global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                            console.log(`[HLS] ✅ URL fresh para my-i10`);
                             break;
                         }
                     }
                 }
+            } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
+        }
+        
+        if (!freshUrl) return res.status(502).send("Sem link");
+        
+        try {
+            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            
+            if (!global.hlsStartTime) global.hlsStartTime = {};
+            if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+            
+            const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+            const elapsedSeconds = Math.floor(elapsedMs / 1000);
+            const currentSeq = Math.floor(elapsedSeconds / 60);
+            const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-                if (freshUrl) global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
-            }
-        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
-    }
-
-    if (!freshUrl) return res.status(502).send("Sem link");
-
-    // ✅ TRICK: multi-segmento com query param ÚNICO em cada segmento
-    // Cada segmento = URL diferente (para o AVPlay) → nova conexão ao CDN
-    const SEG_DUR = 20;
-    const SEGS_PER_LIST = 3;
-
-    if (!global.hlsStartTime) global.hlsStartTime = {};
-    if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = now;
-
-    const elapsed = Math.floor((now - global.hlsStartTime[uuid]) / 1000);
-    const currentSeq = Math.floor(elapsed / SEG_DUR);
-    const segBase = currentSeq * SEGS_PER_LIST;
-
-    let m3u8 = `#EXTM3U
+            const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:${SEG_DUR}
-#EXT-X-MEDIA-SEQUENCE:${segBase}
+#EXT-X-TARGETDURATION:60
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-`;
-
-    for (let i = 0; i < SEGS_PER_LIST; i++) {
-        const segIdx = segBase + i;
-        const sep = freshUrl.includes('?') ? '&' : '?';
-        const segUrl = `${freshUrl}${sep}_hls=${uuid.substring(0,8)}_${segIdx}`;
-        m3u8 += `#EXTINF:${SEG_DUR}.0,\n${segUrl}\n`;
+#EXTINF:60.0,
+${freshUrl}`;
+            
+            console.log(`[HLS] seq=${currentSeq} → my-i10`);
+            return res.send(m3u8);
+        } catch(e) {
+            console.log(`[HLS] Erro: ${e.message}`);
+            if (!res.headersSent) return res.status(500).end();
+        }
     }
-
-    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    console.log(`[HLS] seq=${segBase} (${SEGS_PER_LIST}×${SEG_DUR}s) → my-i10`);
-    return res.send(m3u8);
-}
-
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
 
@@ -653,7 +631,7 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
             try {
                 const auth = await engine.authenticate(configData, configData.proxy);
                 if (auth) {
-                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
                     const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
                     const url = extractUrlFix(linkRes.data?.js);
                     if (url) {
@@ -719,7 +697,7 @@ const fetchPromise = (async () => {
     try {
         const auth = await engine.authenticate(configData, configData.proxy);
         if (auth) {
-            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
+            const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cleanCmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
             const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 5000 }));
             const u = extractUrlFix(linkRes.data?.js);
             if (u) {
@@ -1347,7 +1325,7 @@ if (configData.type === 'm3u') {
                 if ((possibleUrl.startsWith('http://') || possibleUrl.startsWith('https://')) && !isLocalhost) {
                     cleanUrl = possibleUrl;
                 } else {
-                    const linkUrl = `${auth.api}type=vod&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
+                    const linkUrl = `${auth.api}type=vod&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                     const linkRes = await axios.get(linkUrl, addon.getAxiosOpts(configData, { headers: auth.authData.headers }));
                     let streamUrl = linkRes.data?.js?.cmd || linkRes.data?.js || linkRes.data?.cmd;
                     if (!streamUrl || typeof streamUrl !== 'string') return res.status(404).end();
@@ -1627,7 +1605,7 @@ const execStream = async (urlToPlay, isRetry = false) => {
                 const newAuth = await engine.authenticate(configData, configData.proxy);
                 if (newAuth) {
                     auth = newAuth;
-                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                     const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers }));
                     let newStreamUrl = linkRes.data?.js?.cmd || linkRes.data?.js || linkRes.data?.cmd;
                     if (newStreamUrl) {
@@ -1701,7 +1679,7 @@ const execStream = async (urlToPlay, isRetry = false) => {
                 const newAuth = await engine.authenticate(configData, configData.proxy);
                 if (newAuth) {
                     auth = newAuth;
-                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
                     const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers }));
                     let newStreamUrl = linkRes.data?.js?.cmd || linkRes.data?.js || linkRes.data?.cmd;
                     if (newStreamUrl) {
@@ -1739,7 +1717,7 @@ async function attemptReconnect() {
         const newAuth = await engine.authenticate(configData, configData.proxy);
         if (!newAuth) throw new Error('Falha na autenticação');
         auth = newAuth;
-        const linkUrl = `${newAuth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${newAuth.authData.sn}&token=${newAuth.token}&long_lived=1&JsHttpRequest=1-xml`;
+        const linkUrl = `${newAuth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${newAuth.authData.sn}&token=${newAuth.token}&long_lived=1&JsHttpRequest=1-0`;
         const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: newAuth.authData.headers }));
         let newStreamUrl = linkRes.data?.js?.cmd || linkRes.data?.js || linkRes.data?.cmd;
         if (!newStreamUrl) throw new Error('Link não obtido');
@@ -1768,7 +1746,7 @@ try {
     if (isDirectLink) {
         cleanUrl = possibleUrl;
     } else {
-        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
+        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-0`;
         const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers }));
         let streamUrl = linkRes.data?.js?.cmd || linkRes.data?.js || linkRes.data?.cmd;
         if (!streamUrl || typeof streamUrl !== 'string') {
@@ -1849,7 +1827,7 @@ app.post("/get-categories", async (req, res) => {
                     const fetchStalkerCategories = async (type, action) => {
                         try {
                             const resp = await axios.get(
-                                `${apiBase}type=${type}&action=${action}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`,
+                                `${apiBase}type=${type}&action=${action}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`,
                                 opts
                             );
                             const data = resp.data?.js?.data || resp.data?.js || [];
@@ -1888,63 +1866,6 @@ seriesCategories = seriesCategories.filter(cat => !isUndesired(cat));
     } catch (error) {
         console.error("Erro na rota /get-categories:", error);
         res.status(500).json({ error: "Erro interno" });
-    }
-});
-
-// ============ DIAGNÓSTICO: o que funciona direto no Tizen ============
-app.get("/diag/:config/:listIdx/:channelId", async (req, res) => {
-    try {
-        const { config, listIdx, channelId } = req.params;
-        const lists = addon.parseConfig(config);
-        const cd = lists[parseInt(listIdx)];
-        if (!cd) return res.json({ error: 'list_not_found' });
-
-        if (cd.type !== 'stalker') {
-            return res.json({ error: 'not_stalker', type: cd.type });
-        }
-
-        const auth = await engine.authenticate(cd, cd.proxy);
-        if (!auth) return res.json({ error: 'auth_failed' });
-
-        const cmd = decodeURIComponent(channelId);
-        const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(cmd)}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
-        const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(cd, { headers: auth.authData.headers, timeout: 8000 }));
-        let url = extractUrlFix(linkRes.data?.js);
-        if (!url) return res.json({ error: 'no_stream_url', raw: linkRes.data });
-
-        // Testa sem cookies (o que o Tizen vai conseguir fazer)
-        let noCookieStatus = 'unknown';
-        try {
-            const r = await axios.head(url, { timeout: 5000, validateStatus: () => true, maxRedirects: 0 });
-            noCookieStatus = r.status;
-        } catch(e) { noCookieStatus = 'err:' + e.message; }
-
-        // Testa com cookies (o que a app Android faz)
-        let cookieStatus = 'unknown';
-        try {
-            const r = await axios.head(url, { headers: auth.authData.headers, timeout: 5000, validateStatus: () => true, maxRedirects: 0 });
-            cookieStatus = r.status;
-        } catch(e) { cookieStatus = 'err:' + e.message; }
-
-        const isDirect = (noCookieStatus === 200 || noCookieStatus === 302);
-        const isHls = /\.m3u8(\?|$)/i.test(url);
-        const isTs = /\.ts(\?|$)/i.test(url);
-
-        res.json({
-            url_preview: url.substring(0, 120),
-            needs_cookie: !isDirect && cookieStatus === 200,
-            no_cookie_status: noCookieStatus,
-            with_cookie_status: cookieStatus,
-            is_hls: isHls,
-            is_ts: isTs,
-            direct_ok_on_tizen: isDirect && (isHls || !isTs),
-            verdict: isDirect && isHls ? '✅ DIRETO OK (HLS)'
-                   : isDirect && !isTs ? '✅ DIRETO OK'
-                   : isDirect && isTs ? '⚠️ DIRETO mas TS — Tizen pode falhar'
-                   : '❌ PRECISA COOKIE — impossível direto no Tizen'
-        });
-    } catch (e) {
-        res.json({ error: e.message });
     }
 });
 
