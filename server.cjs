@@ -643,7 +643,7 @@ ${segUrl}`;
     console.log(`[HLS] seq=${currentSeq} disc=${discSeq} ${rotated ? 'ROTATED' : 'cached'}`);
     return res.send(m3u8);
    }
-}
+
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
 
