@@ -557,21 +557,38 @@ if (!global.hlsCache) global.hlsCache = {};
 if (!global.hlsStartTime) global.hlsStartTime = {};
     // ===== CAMINHO 1: my-i10 (URL final) =====
     if (isURLFinal) {
-        // Aplica EXACTAMENTE o teu código de 60s
-        const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
-        const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
-        
-        if (!global.hlsCache) global.hlsCache = {};
-        let freshUrl = null;
-        
-        if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 90000)) {
-            freshUrl = global.hlsCache[uuid].url;
-        }
-        
-        if (!freshUrl) {
-            try {
-                const auth = await engine.authenticate(configData, configData.proxy);
-                if (auth) {
+    const uuidMatch = cleanCmd.match(/\/play\/link\/([a-f0-9-]{8,})/i);
+    const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
+
+    if (!global.hlsCache) global.hlsCache = {};
+    let freshUrl = null;
+    let rotated = false;
+
+    // TTL de 25s — menos que TARGETDURATION (30s) e muito menos que o TTL do CDN (~120s)
+    if (global.hlsCache[uuid] && (now - global.hlsCache[uuid].timestamp < 25000)) {
+        freshUrl = global.hlsCache[uuid].url;
+    }
+
+    if (!freshUrl) {
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                // 1) TENTAR CREATE_LINK PRIMEIRO — é isto que roda o token
+                try {
+                    const linkUrl = `${auth.api}type=itv&action=create_link&cmd=${encodeURIComponent(stalkerCmd)}&sn=${auth.authData.sn}&token=${auth.token}&long_lived=1&JsHttpRequest=1-xml`;
+                    const linkRes = await axios.get(linkUrl, engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 }));
+                    let createdUrl = extractUrlFix(linkRes.data?.js);
+                    if (createdUrl) {
+                        rotated = (createdUrl !== cleanCmd);
+                        console.log(`[HLS] CreateLink ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}: ${createdUrl.substring(0, 80)}`);
+                        freshUrl = createdUrl;
+                    }
+                } catch(e) {
+                    console.log(`[HLS] create_link err: ${e.message}`);
+                }
+
+                // 2) Fallback: get_ordered_list (se create_link falhou)
+                if (!freshUrl) {
                     const opts = engine.getAxiosOpts(configData, { headers: auth.authData.headers, timeout: 8000 });
                     for (let p = 1; p <= 5; p++) {
                         const q = `type=itv&action=get_ordered_list&p=${p}&force_ch_link_check=1&JsHttpRequest=1-xml`;
@@ -580,47 +597,51 @@ if (!global.hlsStartTime) global.hlsStartTime = {};
                         const found = items.find(i => String(i.cmd || "").includes(uuid));
                         if (found && found.cmd) {
                             freshUrl = found.cmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-                            global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
-                            console.log(`[HLS] ✅ URL fresh para my-i10`);
+                            console.log(`[HLS] GetOrderedList fallback: ${freshUrl.substring(0, 80)}`);
                             break;
                         }
                     }
                 }
-            } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
-        }
-        
-        if (!freshUrl) return res.status(502).send("Sem link");
-        
-        try {
-            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            
-            if (!global.hlsStartTime) global.hlsStartTime = {};
-            if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
-            
-            const elapsedMs = Date.now() - global.hlsStartTime[uuid];
-            const elapsedSeconds = Math.floor(elapsedMs / 1000);
-            const currentSeq = Math.floor(elapsedSeconds / 60);
-            const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 60000)).toISOString();
 
-            const m3u8 = `#EXTM3U
+                if (freshUrl) {
+                    global.hlsCache[uuid] = { url: freshUrl, timestamp: now };
+                }
+            }
+        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
+    }
+
+    if (!freshUrl) return res.status(502).send("Sem link");
+
+    try {
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+
+        if (!global.hlsStartTime) global.hlsStartTime = {};
+        if (!global.hlsStartTime[uuid]) global.hlsStartTime[uuid] = Date.now();
+
+        const elapsedMs = Date.now() - global.hlsStartTime[uuid];
+        const elapsedSeconds = Math.floor(elapsedMs / 1000);
+        const currentSeq = Math.floor(elapsedSeconds / 30);   // 30s (era 60)
+        const programTime = new Date(global.hlsStartTime[uuid] + (currentSeq * 30000)).toISOString();
+
+        const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:60
+#EXT-X-TARGETDURATION:30
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-PROGRAM-DATE-TIME:${programTime}
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:60.0,
+#EXTINF:30.0,
 ${freshUrl}`;
-            
-            console.log(`[HLS] seq=${currentSeq} → my-i10`);
-            return res.send(m3u8);
-        } catch(e) {
-            console.log(`[HLS] Erro: ${e.message}`);
-            if (!res.headersSent) return res.status(500).end();
-        }
+
+        console.log(`[HLS] seq=${currentSeq} (${rotated ? 'rotated' : 'same'}) → my-i10`);
+        return res.send(m3u8);
+    } catch(e) {
+        console.log(`[HLS] Erro: ${e.message}`);
+        if (!res.headersSent) return res.status(500).end();
     }
+}
 
     // ============ CAMINHO 2: tit4nium / fenixtv ============
 
