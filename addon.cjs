@@ -127,19 +127,19 @@ const addon = {
                             try {
                                 let r;
                                 try {
-                                    r = await axios.get(`${auth.api}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                    r = await axios.get(`${auth.api}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
                                 } catch (e) {
                                     if (auth.apiAlt) {
-                                        r = await axios.get(`${auth.apiAlt}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                        r = await axios.get(`${auth.apiAlt}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
                                     } else throw e;
                                 }
                                 let items = r.data?.js?.data || r.data?.js || [];
                                 if ((!items || (Array.isArray(items) && items.length === 0)) && fb) {
                                     try {
-                                        r = await axios.get(`${auth.api}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                        r = await axios.get(`${auth.api}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
                                     } catch (e) {
                                         if (auth.apiAlt) {
-                                            r = await axios.get(`${auth.apiAlt}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
+                                            r = await axios.get(`${auth.apiAlt}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
                                         } else throw e;
                                     }
                                     items = r.data?.js?.data || r.data?.js || [];
@@ -272,9 +272,9 @@ const addon = {
                 const auth = await this.authenticate(config);
                 if (!auth) return { metas: [] };
 
-                const safeApi = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&`;
-                const altApi = auth.apiAlt ? `${auth.apiAlt}sn=${auth.authData.sn}&token=${auth.token}&` : null;
-               
+                const safeApi = auth.api;
+                const altApi = auth.apiAlt || null;
+
                 let catP = "";
                 if (effectiveGenre) {
                     const actions = sType === "itv" ? ["get_genres", "get_categories"] : ["get_categories", "get_genres"];
@@ -283,9 +283,9 @@ const addon = {
                         try {
                             let cRes;
                             try {
-                                cRes = await axios.get(`${safeApi}type=${sType}&action=${act}&JsHttpRequest=1-xml`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
+                                cRes = await axios.get(`${safeApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
                             } catch (e) {
-                                if (altApi) cRes = await axios.get(`${altApi}type=${sType}&action=${act}&JsHttpRequest=1-xml`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
+                                if (altApi) cRes = await axios.get(`${altApi}type=${sType}&action=${act}&JsHttpRequest=1-0`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
                                 else continue;
                             }
                             const found = cRes.data?.js?.data || cRes.data?.js || [];
@@ -306,10 +306,10 @@ const addon = {
                     try {
                         let res;
                         try {
-                            res = await axios.get(`${safeApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-xml`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
+                            res = await axios.get(`${safeApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
                         } catch (e) {
                             if (altApi) {
-                                res = await axios.get(`${altApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-xml`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
+                                res = await axios.get(`${altApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-0`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
                             } else return [];
                         }
                         const raw = res.data?.js?.data || res.data?.js || [];
@@ -479,7 +479,7 @@ const addon = {
                 } else {
                     const auth = await this.authenticate(config);
                     if (auth) {
-                        const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
+                        const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-0`;
                         const opts = engine.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 });
 
                         let rFirst = await axios.get(`${apiBase}&type=series&action=get_ordered_list&movie_id=${sId}`, opts);
