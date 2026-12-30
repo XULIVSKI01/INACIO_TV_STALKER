@@ -47,6 +47,63 @@ async function parseM3U(url, config) {
 
 if (!global.streamLinkCache) global.streamLinkCache = {};
 
+function parseStalkerData(data) {
+    if (typeof data === 'string') {
+        try { data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, '').trim()); } catch(e) { return {}; }
+    }
+    return data || {};
+}
+
+function countItems(items) {
+    if (!items) return 0;
+    if (Array.isArray(items)) return items.length;
+    if (typeof items === 'object') return Object.keys(items).length;
+    return 0;
+}
+
+async function stalkerGet(apiUrl, action, params, auth, config, fallbackApi = null) {
+    const tryUrl = async (base, withToken) => {
+        const q = new URLSearchParams({ action, JsHttpRequest: '1-xml', ...params });
+        if (withToken) { q.set('sn', auth.authData.sn); q.set('token', auth.token); }
+        const url = `${base}type=${params.type}&${q}`;
+        const r = await axios.get(url, engine.getAxiosOpts(config, {
+            headers: auth.authData.headers,
+            timeout: 8000
+        }));
+        return parseStalkerData(r.data);
+    };
+
+    // 1) como a app: SEM sn/token no query (Bearer no header)
+    try {
+        const j = await tryUrl(apiUrl, false);
+        const items = j?.js?.data || j?.js || [];
+        if (countItems(items) > 0) return j;
+    } catch(e) {}
+
+    // 2) fallback: COM sn/token (portais legados)
+    try {
+        const j = await tryUrl(apiUrl, true);
+        const items = j?.js?.data || j?.js || [];
+        if (countItems(items) > 0) return j;
+    } catch(e) {}
+
+    // 3) fallback endpoint alternativo (apiAlt), também sem e depois com
+    if (fallbackApi) {
+        try {
+            const j = await tryUrl(fallbackApi, false);
+            const items = j?.js?.data || j?.js || [];
+            if (countItems(items) > 0) return j;
+        } catch(e) {}
+        try {
+            const j = await tryUrl(fallbackApi, true);
+            const items = j?.js?.data || j?.js || [];
+            if (countItems(items) > 0) return j;
+        } catch(e) {}
+    }
+
+    return { js: { data: [] } };
+}
+
 const addon = {
     getAxiosOpts(config, extraOpts = {}) {
         let opts = { ...extraOpts };
@@ -125,26 +182,14 @@ const addon = {
                     if (auth) {
                         const fetchSt = async (t, a, fb) => {
                             try {
-                                let r;
-                                try {
-                                    r = await axios.get(`${auth.api}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
-                                } catch (e) {
-                                    if (auth.apiAlt) {
-                                        r = await axios.get(`${auth.apiAlt}type=${t}&action=${a}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
-                                    } else throw e;
+                                let j = await stalkerGet(auth.api, a, { type: t }, auth, l, auth.apiAlt);
+                                let items = j?.js?.data || j?.js || [];
+                                if (countItems(items) === 0 && fb) {
+                                    j = await stalkerGet(auth.api, fb, { type: t }, auth, l, auth.apiAlt);
+                                    items = j?.js?.data || j?.js || [];
                                 }
-                                let items = r.data?.js?.data || r.data?.js || [];
-                                if ((!items || (Array.isArray(items) && items.length === 0)) && fb) {
-                                    try {
-                                        r = await axios.get(`${auth.api}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
-                                    } catch (e) {
-                                        if (auth.apiAlt) {
-                                            r = await axios.get(`${auth.apiAlt}type=${t}&action=${fb}&sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`, this.getAxiosOpts(l, { headers: auth.authData.headers, timeout: 5000 }));
-                                        } else throw e;
-                                    }
-                                    items = r.data?.js?.data || r.data?.js || [];
-                                }
-                                return (Array.isArray(items) ? items : Object.values(items)).map(g => g.title || g.name).filter(Boolean);
+                                const arr = Array.isArray(items) ? items : Object.values(items || {});
+                                return arr.map(g => g.title || g.name).filter(Boolean);
                             } catch(e) { return []; }
                         };
                         const [g1, g2, g3] = await Promise.all([
@@ -281,15 +326,9 @@ const addon = {
                     let cats = [];
                     for (const act of actions) {
                         try {
-                            let cRes;
-                            try {
-                                cRes = await axios.get(`${safeApi}type=${sType}&action=${act}&JsHttpRequest=1-xml`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
-                            } catch (e) {
-                                if (altApi) cRes = await axios.get(`${altApi}type=${sType}&action=${act}&JsHttpRequest=1-xml`, this.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }));
-                                else continue;
-                            }
-                            const found = cRes.data?.js?.data || cRes.data?.js || [];
-                            const tempCats = Array.isArray(found) ? found : Object.values(found);
+                            const j = await stalkerGet(safeApi, act, { type: sType }, auth, config, altApi);
+                            const found = j?.js?.data || j?.js || [];
+                            const tempCats = Array.isArray(found) ? found : Object.values(found || {});
                             if (tempCats.length > 0) { cats = tempCats; break; }
                         } catch(e) { continue; }
                     }
@@ -298,29 +337,51 @@ const addon = {
                 }
 
                 const sAct = "get_ordered_list";
-                const chCheckCat = type === "tv" ? "&force_ch_link_check=1" : "";
                 const fullKey = `stalker_full_${config.url}_${type}_${effectiveGenre || 'all'}`;
 
-                const self = this;
+                let cached = catalogCache[fullKey];
+
+                // ✅ FAST-PATH: TV sem género → get_all_channels (todos os canais de uma vez, ex: 11662 no my-i10)
+                if ((!cached || (Date.now() - cached.lastUpdate > CACHE_TTL)) && sType === "itv" && !effectiveGenre) {
+                    try {
+                        const jAll = await stalkerGet(safeApi, 'get_all_channels', { type: 'itv' }, auth, config, altApi);
+                        const rawAll = jAll?.js?.data || jAll?.js || [];
+                        const allItems = (Array.isArray(rawAll) ? rawAll : Object.values(rawAll || {})).filter(i => i && (i.id || i.cmd));
+                        if (allItems.length > 0) {
+                            catalogCache[fullKey] = { data: allItems, lastUpdate: Date.now(), complete: true };
+                            cached = catalogCache[fullKey];
+                            console.log(`[STALKER] get_all_channels: ${allItems.length} canais`);
+                        }
+                    } catch(e) { console.log(`[STALKER] get_all_channels falhou: ${e.message}`); }
+                }
+
                 const fetchPage = async (p) => {
                     try {
-                        let res;
-                        try {
-                            res = await axios.get(`${safeApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-xml`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
-                        } catch (e) {
-                            if (altApi) {
-                                res = await axios.get(`${altApi}type=${sType}&action=${sAct}${catP}&p=${p}${chCheckCat}&JsHttpRequest=1-xml`, self.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 }));
-                            } else return [];
-                        }
-                        const raw = res.data?.js?.data || res.data?.js || [];
-                        return (Array.isArray(raw) ? raw : Object.values(raw)).filter(i => i && (i.id || i.cmd));
+                        const j = await stalkerGet(safeApi, sAct, { type: sType, p: String(p) }, auth, config, altApi);
+                        const raw = j?.js?.data || j?.js || [];
+                        return (Array.isArray(raw) ? raw : Object.values(raw || {})).filter(i => i && (i.id || i.cmd));
                     } catch(e) { return []; }
                 };
 
-                let cached = catalogCache[fullKey];
                 if (!cached || (Date.now() - cached.lastUpdate > CACHE_TTL)) {
+                    // Se for género específico, catP precisa ser aplicado na query; fazemos aqui:
+                    const fetchPageWithGenre = async (p) => {
+                        try {
+                            const params = { type: sType, p: String(p) };
+                            if (catP) {
+                                if (sType === "itv") params.genre = catP.replace('&genre=', '');
+                                else params.category = catP.replace('&category=', '');
+                            }
+                            const j = await stalkerGet(safeApi, sAct, params, auth, config, altApi);
+                            const raw = j?.js?.data || j?.js || [];
+                            return (Array.isArray(raw) ? raw : Object.values(raw || {})).filter(i => i && (i.id || i.cmd));
+                        } catch(e) { return []; }
+                    };
+
                     console.log(`[STALKER] A carregar páginas 1-5 em paralelo: ${type}/${effectiveGenre || 'all'}`);
-                    const [p1, p2, p3, p4, p5] = await Promise.all([fetchPage(1), fetchPage(2), fetchPage(3), fetchPage(4), fetchPage(5)]);
+                    const [p1, p2, p3, p4, p5] = await Promise.all([
+                        fetchPageWithGenre(1), fetchPageWithGenre(2), fetchPageWithGenre(3), fetchPageWithGenre(4), fetchPageWithGenre(5)
+                    ]);
                     const initial = [...p1, ...p2, ...p3, ...p4, ...p5];
                     catalogCache[fullKey] = { data: initial, lastUpdate: Date.now(), complete: (p5.length === 0) };
                     cached = catalogCache[fullKey];
@@ -329,8 +390,8 @@ const addon = {
                     if (!cached.complete) {
                         (async () => {
                             const more = [];
-                            for (let p = 6; p <= 50; p++) {
-                                const items = await fetchPage(p);
+                            for (let p = 6; p <= 100; p++) {
+                                const items = await fetchPageWithGenre(p);
                                 if (items.length === 0) break;
                                 more.push(...items);
                                 if (catalogCache[fullKey]) {
@@ -479,17 +540,17 @@ const addon = {
                 } else {
                     const auth = await this.authenticate(config);
                     if (auth) {
-                        const apiBase = `${auth.api}sn=${auth.authData.sn}&token=${auth.token}&JsHttpRequest=1-xml`;
-                        const opts = engine.getAxiosOpts(config, { headers: auth.authData.headers, timeout: 10000 });
+                        const apiBase = auth.api;
+                        const altApi = auth.apiAlt || null;
 
-                        let rFirst = await axios.get(`${apiBase}&type=series&action=get_ordered_list&movie_id=${sId}`, opts);
-                        let levels = rFirst.data?.js?.data || rFirst.data?.js || [];
-                        levels = Array.isArray(levels) ? levels : Object.values(levels);
+                        let rFirst = await stalkerGet(apiBase, 'get_ordered_list', { type: 'series', movie_id: sId }, auth, config, altApi);
+                        let levels = rFirst?.js?.data || rFirst?.js || [];
+                        levels = Array.isArray(levels) ? levels : Object.values(levels || {});
 
                         if (levels.length === 0) {
-                            let rSecond = await axios.get(`${apiBase}&type=vod&action=get_ordered_list&movie_id=${sId}`, opts);
-                            let levelsSecond = rSecond.data?.js?.data || rSecond.data?.js || [];
-                            levels = Array.isArray(levelsSecond) ? levelsSecond : Object.values(levelsSecond);
+                            let rSecond = await stalkerGet(apiBase, 'get_ordered_list', { type: 'vod', movie_id: sId }, auth, config, altApi);
+                            let levelsSecond = rSecond?.js?.data || rSecond?.js || [];
+                            levels = Array.isArray(levelsSecond) ? levelsSecond : Object.values(levelsSecond || {});
                         }
 
                         for (let i = 0; i < levels.length; i++) {
@@ -503,8 +564,8 @@ const addon = {
                             if (item.series) {
                                 seriesArr = typeof item.series === 'string' ? item.series.split(',') : (Array.isArray(item.series) ? item.series : []);
                             } else {
-                                let rInfo = await axios.get(`${apiBase}&type=vod&action=get_movie_info&movie_id=${item.id || item.cmd}`, opts);
-                                let info = rInfo.data?.js;
+                                let rInfo = await stalkerGet(apiBase, 'get_movie_info', { type: 'vod', movie_id: item.id || item.cmd }, auth, config, altApi);
+                                let info = rInfo?.js;
                                 if (info && info.series) {
                                     seriesArr = typeof info.series === 'string' ? info.series.split(',') : (Array.isArray(info.series) ? info.series : []);
                                 }
@@ -541,12 +602,12 @@ const addon = {
                         if (meta.videos.length === 0) {
                             console.log(`[META] Nenhuma pasta encontrada para ${sId}. Tentando busca direta...`);
 
-                            let rInfoDirect = await axios.get(`${apiBase}&type=vod&action=get_movie_info&movie_id=${sId}`, opts);
-                            let infoDirect = rInfoDirect.data?.js;
+                            let rInfoDirect = await stalkerGet(apiBase, 'get_movie_info', { type: 'vod', movie_id: sId }, auth, config, altApi);
+                            let infoDirect = rInfoDirect?.js;
 
                             if (!infoDirect || (!infoDirect.series && !infoDirect.cmd)) {
-                                let rInfoSer = await axios.get(`${apiBase}&type=series&action=get_movie_info&movie_id=${sId}`, opts);
-                                infoDirect = rInfoSer.data?.js || infoDirect;
+                                let rInfoSer = await stalkerGet(apiBase, 'get_movie_info', { type: 'series', movie_id: sId }, auth, config, altApi);
+                                infoDirect = rInfoSer?.js || infoDirect;
                             }
 
                             let seriesArrDirect = [];
@@ -602,183 +663,191 @@ const addon = {
         return { meta };
     },
 
-async getStreams(type, id, configBase64, host) {
-    console.log(`[STREAMS] Pedido de stream: type=${type}, id=${id}`);
-    if (type === "series") await new Promise(resolve => setTimeout(resolve, 800));
+    async getStreams(type, id, configBase64, host) {
+        console.log(`[STREAMS] Pedido de stream: type=${type}, id=${id}`);
+        if (type === "series") await new Promise(resolve => setTimeout(resolve, 800));
 
-    const parts = id.split(":"); 
-    const lIdxParts = parts[1].split("_");
-    const lIdx = parseInt(lIdxParts[0]);
-    const sig = lIdxParts[1];
-    const sId = parts[2];
-    const name = decodeURIComponent(parts[3] || "Stream");
-    const lists = this.parseConfig(configBase64); const config = lists[lIdx];
-    if (!config) return { streams: [] };
-    const expectedSig = crypto.createHash('md5').update(config.url).digest('hex').substring(0,4);
-    if (sig && sig !== expectedSig) return { streams: [] };
+        const parts = id.split(":"); 
+        const lIdxParts = parts[1].split("_");
+        const lIdx = parseInt(lIdxParts[0]);
+        const sig = lIdxParts[1];
+        const sId = parts[2];
+        const name = decodeURIComponent(parts[3] || "Stream");
+        const lists = this.parseConfig(configBase64); const config = lists[lIdx];
+        if (!config) return { streams: [] };
+        const expectedSig = crypto.createHash('md5').update(config.url).digest('hex').substring(0,4);
+        if (sig && sig !== expectedSig) return { streams: [] };
 
-    const pUrl = `https://${host}/proxy/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(sId)}?type=${type}`;
-    let streams = [];
-    let directAdded = false;
+        const pUrl = `https://${host}/proxy/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(sId)}?type=${type}`;
+        let streams = [];
+        let directAdded = false;
 
-    if (config?.type === 'xtream') {
-        if (config?.useDirect !== false) {
-            const b = config.url.trim().replace(/\/$/, "");
-            if (type === 'tv') {
-                streams.push({ name: name, url: `${b}/${config.user}/${config.pass}/${sId}`, title: `📺 Directo TV`, behaviorHints: { notWebReady: true }, contentType: 'video/mp2t' });
-            } else if (type === 'movie') {
-                streams.push({ name: name, url: `${b}/movie/${config.user}/${config.pass}/${sId}`, title: `🎬 Directo Filme`, behaviorHints: { notWebReady: false } });
-            } else if (type === 'series') {
-                streams.push({ name: name, url: `${b}/series/${config.user}/${config.pass}/${sId}`, title: `🍿 Directo Série - ${name}`, behaviorHints: { notWebReady: false } });
-            }
-        }
-    } else if (config?.type === 'm3u') {
-        const url = decodeURIComponent(sId);
-        if (config?.useDirect !== false) {
-            streams.push({ name: name, url: url, title: '📺 Directo M3U', behaviorHints: { notWebReady: true }, contentType: 'video/mp2t' });
-            directAdded = true;
-        }
-    } else {
-    try {
-        // ✅ FAST-PATH TV — devolve só o URL /meta/ SEM create_link
-        // (o meta-shield do server.cjs trata do create_link)
-        if (type === 'tv' && config?.useDirect !== false) {
-    const decodedCmd = decodeURIComponent(sId);
-    const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
-    streams.push({ 
-        name: '🟢 ' + name, 
-        url: finalUrl, 
-        title: '⚡ Directo TV (HLS)'
-    });
-    directAdded = true;
-
-    if (config?.useProxy !== false) {
-        streams.push({
-            name: '🟢 ' + name,
-            url: pUrl,
-            title: '🔄 Proxy Estável',
-            behaviorHints: { notWebReady: true },
-            contentType: 'video/mp2t'
-        });
-    }
-    return { streams };
-}
-        
-            let auth = await engine.authenticate(config, config.proxy);
-            if (auth) {
-                const decodedCmd = decodeURIComponent(sId);
-                let realCmd = decodedCmd;
-                let sNum = null;
-                if (decodedCmd.includes('|||')) {
-                    let partsCmd = decodedCmd.split('|||');
-                    realCmd = partsCmd[0];
-                    sNum = partsCmd[1];
-                } else if (decodedCmd.includes('|')) {
-                    let partsCmd = decodedCmd.split('|');
-                    realCmd = partsCmd[0];
-                    sNum = partsCmd[1];
-                }
-
-                const linkCacheKey = `${config.url}_${config.mac || ''}_${type}_${realCmd}_${sNum || ''}`;
-                let cmdUrl = null;
-
-                if (!global.pendingLinkRequests) global.pendingLinkRequests = {};
-
-                // 1) Cache curta (5s) — absorve a rajada paralela do Stremio
-                const cachedLink = global.streamLinkCache && global.streamLinkCache[linkCacheKey];
-                if (cachedLink && Date.now() - cachedLink.ts < 5000) {
-                    cmdUrl = cachedLink.url;
-                    console.log(`[LINK CACHE] Reutilizado para ${realCmd} (${Math.round((Date.now()-cachedLink.ts))}ms)`);
-                }
-                // 2) Se já há um create_link em curso para o mesmo canal → aguarda
-                else if (global.pendingLinkRequests[linkCacheKey]) {
-                    console.log(`[LINK PENDING] A aguardar pedido em curso para ${realCmd}`);
-                    try {
-                        cmdUrl = await global.pendingLinkRequests[linkCacheKey];
-                    } catch(e) { cmdUrl = null; }
-                }
-                // 3) Ninguém pediu ainda → cria agora
-                else {
-                    console.log(`[LINK] A criar link para ${realCmd}...`);
-                    const promise = (async () => {
-    // ✅ Bypass: se realCmd já é URL final (my-i10), usar directamente sem create_link
-    const cleanForCheck = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    if ((cleanForCheck.startsWith('http://') || cleanForCheck.startsWith('https://'))
-        && !cleanForCheck.includes('localhost') && !cleanForCheck.includes('127.0.0.1')) {
-        console.log(`[LINK] URL final detectado — bypass create_link`);
-        return cleanForCheck;
-    }
-    
-    let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
-                        if (!url || url.trim() === "") {
-                            console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
-                            const newAuth = await engine.authenticate(config, config.proxy);
-                            if (newAuth) url = await engine.createStreamLink(newAuth, config, realCmd, type, sNum);
-                        }
-                        return url;
-                    })();
-                    global.pendingLinkRequests[linkCacheKey] = promise;
-                    try {
-                        cmdUrl = await promise;
-                    } finally {
-                        delete global.pendingLinkRequests[linkCacheKey];
-                    }
-                    if (cmdUrl && typeof cmdUrl === 'string' && cmdUrl.trim() !== '') {
-    if (!global.streamLinkCache) global.streamLinkCache = {};
-    global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
-    console.log(`[LINK] ✅ Link obtido para ${realCmd}`);
-}
-}
-
- if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
-    console.log(`[STREAMS] URL obtido: ${cmdUrl}`);
-    let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
-    if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
-        cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
-    }  
-
-   if (cleanUrl.includes('://')) {
-    if (config?.useDirect !== false) {
-        const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
-        // TV → /meta/ (META-SHIELD trata dos pedidos duplos do Tizen)
-        // Filme/Série → URL directa do portal, sem tocar no servidor (zero banda)
-        const finalUrl = (type === 'tv')
-            ? `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(realCmd)}?type=${type}`
-            : cleanUrl;
-        streams.push({ name: '🟢 ' + name, url: finalUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
-        directAdded = true;
-    }
-}
-  
-} else {
-    console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
-}
-            }
-        } catch(e) { 
-            console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
-        }
-
-        if (!directAdded) {
+        if (config?.type === 'xtream') {
             if (config?.useDirect !== false) {
-                let fallbackUrl = decodeURIComponent(sId).split('|||')[0].split('|')[0].replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
-                if (fallbackUrl.startsWith('http')) {
-                    const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
-                    streams.push({ name: '🟢 ' + name, url: fallbackUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
+                const b = config.url.trim().replace(/\/$/, "");
+                if (type === 'tv') {
+                    streams.push({ name: name, url: `${b}/${config.user}/${config.pass}/${sId}`, title: `📺 Directo TV`, behaviorHints: { notWebReady: true }, contentType: 'video/mp2t' });
+                } else if (type === 'movie') {
+                    streams.push({ name: name, url: `${b}/movie/${config.user}/${config.pass}/${sId}`, title: `🎬 Directo Filme`, behaviorHints: { notWebReady: false } });
+                } else if (type === 'series') {
+                    streams.push({ name: name, url: `${b}/series/${config.user}/${config.pass}/${sId}`, title: `🍿 Directo Série - ${name}`, behaviorHints: { notWebReady: false } });
+                }
+            }
+        } else if (config?.type === 'm3u') {
+            const url = decodeURIComponent(sId);
+            if (config?.useDirect !== false) {
+                streams.push({ name: name, url: url, title: '📺 Directo M3U', behaviorHints: { notWebReady: true }, contentType: 'video/mp2t' });
+                directAdded = true;
+            }
+        } else {
+            try {
+                // ✅ FAST-PATH TV
+                if (type === 'tv' && config?.useDirect !== false) {
+                    const decodedCmd = decodeURIComponent(sId);
+                    const cleanForCheck = decodedCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                    const isDirectUrl = (cleanForCheck.startsWith('http://') || cleanForCheck.startsWith('https://'))
+                        && !cleanForCheck.includes('localhost') && !cleanForCheck.includes('127.0.0.1');
+                    const isTempLink = /\/play\/link\//i.test(cleanForCheck) || /my-i10/i.test(cleanForCheck);
+
+                    if (isDirectUrl && !isTempLink) {
+                        // fukkyour (/play/in0-...): bypass directo para AVPlay
+                        console.log(`[STREAMS] TV direct URL → AVPlay (${cleanForCheck.slice(0, 70)})`);
+                        streams.push({
+                            name: '🟢 ' + name,
+                            url: cleanForCheck,
+                            title: '⚡ Directo TV',
+                            behaviorHints: { notWebReady: true },
+                            contentType: 'video/mp2t'
+                        });
+                        directAdded = true;
+                    } else {
+                        // my-i10 (/play/link/...) ou comandos Stalker: passa pelo /meta/ (HLS refresh)
+                        const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
+                        streams.push({ 
+                            name: '🟢 ' + name, 
+                            url: finalUrl, 
+                            title: '⚡ Directo TV (HLS)'
+                        });
+                        directAdded = true;
+                    }
+
+                    if (config?.useProxy !== false) {
+                        streams.push({
+                            name: '🟢 ' + name,
+                            url: pUrl,
+                            title: '🔄 Proxy Estável',
+                            behaviorHints: { notWebReady: true },
+                            contentType: 'video/mp2t'
+                        });
+                    }
+                    return { streams };
+                }
+        
+                let auth = await engine.authenticate(config, config.proxy);
+                if (auth) {
+                    const decodedCmd = decodeURIComponent(sId);
+                    let realCmd = decodedCmd;
+                    let sNum = null;
+                    if (decodedCmd.includes('|||')) {
+                        let partsCmd = decodedCmd.split('|||');
+                        realCmd = partsCmd[0];
+                        sNum = partsCmd[1];
+                    } else if (decodedCmd.includes('|')) {
+                        let partsCmd = decodedCmd.split('|');
+                        realCmd = partsCmd[0];
+                        sNum = partsCmd[1];
+                    }
+
+                    const linkCacheKey = `${config.url}_${config.mac || ''}_${type}_${realCmd}_${sNum || ''}`;
+                    let cmdUrl = null;
+
+                    if (!global.pendingLinkRequests) global.pendingLinkRequests = {};
+
+                    const cachedLink = global.streamLinkCache && global.streamLinkCache[linkCacheKey];
+                    if (cachedLink && Date.now() - cachedLink.ts < 5000) {
+                        cmdUrl = cachedLink.url;
+                        console.log(`[LINK CACHE] Reutilizado para ${realCmd} (${Math.round((Date.now()-cachedLink.ts))}ms)`);
+                    } else if (global.pendingLinkRequests[linkCacheKey]) {
+                        console.log(`[LINK PENDING] A aguardar pedido em curso para ${realCmd}`);
+                        try {
+                            cmdUrl = await global.pendingLinkRequests[linkCacheKey];
+                        } catch(e) { cmdUrl = null; }
+                    } else {
+                        console.log(`[LINK] A criar link para ${realCmd}...`);
+                        const promise = (async () => {
+                            const cleanForCheck = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+                            if ((cleanForCheck.startsWith('http://') || cleanForCheck.startsWith('https://'))
+                                && !cleanForCheck.includes('localhost') && !cleanForCheck.includes('127.0.0.1')) {
+                                console.log(`[LINK] URL final detectado — bypass create_link`);
+                                return cleanForCheck;
+                            }
+                            
+                            let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
+                            if (!url || url.trim() === "") {
+                                console.log(`[LINK] 1ª tentativa falhou. Forçando novo token...`);
+                                const newAuth = await engine.authenticate(config, config.proxy);
+                                if (newAuth) url = await engine.createStreamLink(newAuth, config, realCmd, type, sNum);
+                            }
+                            return url;
+                        })();
+                        global.pendingLinkRequests[linkCacheKey] = promise;
+                        try {
+                            cmdUrl = await promise;
+                        } finally {
+                            delete global.pendingLinkRequests[linkCacheKey];
+                        }
+                        if (cmdUrl && typeof cmdUrl === 'string' && cmdUrl.trim() !== '') {
+                            if (!global.streamLinkCache) global.streamLinkCache = {};
+                            global.streamLinkCache[linkCacheKey] = { url: cmdUrl, ts: Date.now() };
+                            console.log(`[LINK] ✅ Link obtido para ${realCmd}`);
+                        }
+                    }
+
+                    if (typeof cmdUrl === 'string' && cmdUrl.trim() !== "") {
+                        console.log(`[STREAMS] URL obtido: ${cmdUrl}`);
+                        let cleanUrl = cmdUrl.replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
+                        if (!cleanUrl.includes('.ts') && !cleanUrl.includes('.m3u8') && !cleanUrl.includes('.mp4')) {
+                            cleanUrl += (cleanUrl.includes('?') ? '&' : '?') + 'format=ts';
+                        }  
+
+                        if (cleanUrl.includes('://')) {
+                            if (config?.useDirect !== false) {
+                                const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
+                                const finalUrl = (type === 'tv')
+                                    ? `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(realCmd)}?type=${type}`
+                                    : cleanUrl;
+                                streams.push({ name: '🟢 ' + name, url: finalUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
+                                directAdded = true;
+                            }
+                        }
+                    } else {
+                        console.warn(`[STREAMS WARNING] Nenhuma tentativa devolveu link válido para ${id}`);
+                    }
+                }
+            } catch(e) { 
+                console.error(`[STREAM ERROR] Falha no processo de link Stalker para ${id}:`, e.message); 
+            }
+
+            if (!directAdded) {
+                if (config?.useDirect !== false) {
+                    let fallbackUrl = decodeURIComponent(sId).split('|||')[0].split('|')[0].replace(/^(ffrt|ffmpeg|ffrt2|rtmp)\s+/, "").trim();
+                    if (fallbackUrl.startsWith('http')) {
+                        const titleStr = type === 'movie' ? '🎬 Directo Filme' : (type === 'series' ? `🍿 Directo Série - ${name}` : '⚡ Directo TV');
+                        streams.push({ name: '🟢 ' + name, url: fallbackUrl, title: titleStr, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
+                    }
                 }
             }
         }
-    }
 
-    const useProxy = config?.useProxy !== false;
-    if (useProxy) {
-        const hint = config?.streamHint || '';
-        const proxyTitle = (hint ? hint + ' ' : '') + 
-                           (type === 'movie' ? '🎬 Proxy Estável' : (type === 'series' ? `🍿 Proxy Estável - ${name}` : '🔄 Proxy Estável'));
-        streams.push({ name: '🟢 ' + name, url: pUrl, title: proxyTitle, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
-    }
-    return { streams };
+        const useProxy = config?.useProxy !== false;
+        if (useProxy) {
+            const hint = config?.streamHint || '';
+            const proxyTitle = (hint ? hint + ' ' : '') + 
+                               (type === 'movie' ? '🎬 Proxy Estável' : (type === 'series' ? `🍿 Proxy Estável - ${name}` : '🔄 Proxy Estável'));
+            streams.push({ name: '🟢 ' + name, url: pUrl, title: proxyTitle, behaviorHints: { notWebReady: type === 'tv' }, contentType: type === 'tv' ? 'video/mp2t' : undefined });
+        }
+        return { streams };
     }
 };
 
 module.exports = addon;
-
