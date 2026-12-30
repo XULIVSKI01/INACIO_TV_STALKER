@@ -246,10 +246,15 @@ const seriesParam = sNum ? `&series=${sNum}` : '';
     // Igual à app: force_ch_link_check=0, SEM long_lived, com retry até 3x (1s)
     for (let attempt = 1; attempt <= 3; attempt++) {
     try {
+        // B(): series=<episode> — 0 para TV/filmes, ep para séries
+        // Episódio vem de sNum (parâmetro); se null, usar 0
+        const episodeVal = (sNum !== null && sNum !== undefined && sNum !== '') ? String(sNum) : '0';
+
         const linkUrl = `${auth.api}type=${cmdType}&action=create_link` +
-            `&cmd=${encodeURIComponent(cleanCmd)}${seriesParam}` +
-            `&R2=` +
-            `&forced_storage=0&disable_ad=0&Download=0` +
+            `&cmd=${encodeURIComponent(cleanCmd)}` +
+            `&series=${episodeVal}` +
+            `&forced_storage=` +
+            `&disable_ad=0&Download=0` +
             `&force_ch_link_check=0&JsHttpRequest=1-xml`;
 
         const res = await axios.get(linkUrl, opts).catch(() => ({}));
@@ -259,9 +264,8 @@ const seriesParam = sNum ? `&series=${sNum}` : '';
             console.log(`[LINK] create_link OK (attempt ${attempt}): ${url.substring(0, 80)}`);
             return url;
         }
-        console.log(`[LINK] create_link vazio (attempt ${attempt}), refreshing token...`);
+        console.log(`[LINK] create_link parcial/vazio (attempt ${attempt}), refreshing token...`);
 
-        // ✅ Refresh token antes do próximo retry (como a app faz)
         if (attempt < 3) {
             const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
             const cleanBase = config.url.trim().replace(/\/$/, "");
