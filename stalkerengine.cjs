@@ -35,9 +35,7 @@ async function authenticate(config, proxyUrl = null) {
         if (Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
     }
 
-    // ===== Identidade MAG =====
-    const shortHash = crypto.createHash('md5').update(macClean).digest('hex').toUpperCase();
-    const deviceIdHash = crypto.createHash('md5').update(mac).digest('hex').toUpperCase();
+    
     // ===== Identidade MAG =====
 const serialNumber = config.sn || 'F12A65C0A7198';
 const deviceId1 = config.id1 || '';
@@ -131,7 +129,7 @@ const profileHeaders = {
         // ===== 3) GET_PROFILE completo (22 params) =====
         const profileParams = {
             type: 'stb', action: 'get_profile', mac: mac, hd: '1',
-            ver: VER, num_banks: '2', sn: finalSn, stb_type: 'MAG250',
+            ver: VER, num_banks: '2', sn: finalSn, stb_type: 'MAG254',
             client_type: 'STB', image_version: '218', video_out: 'hdmi',
             device_id: deviceId1, device_id2: deviceId2, signature: '',
             auth_second_step: '0', hw_version: HW_VER, hw_version_2: HW_VER,
@@ -154,7 +152,7 @@ const profileHeaders = {
                 profileOk = true;
                 console.log(`[AUTH ✅] GetProfile OK: ${path}`);
             } else {
-                console.warn(`[AUTH] GetProfile rejeitado (status=${status}): ${path}`);
+                console.warn(`[AUTH] GetProfile rejeitado (jsId=${jsId}): ${path}`);
             }
         } catch (e) {
             console.warn(`[AUTH] GetProfile erro: ${e.message}`);
@@ -164,9 +162,16 @@ const profileHeaders = {
         if (!profileOk) {
             try {
                 const simpleUrl = `${fullUrl}type=stb&action=get_profile&token=${token}&JsHttpRequest=1-xml`;
-                await axios.get(simpleUrl, getAxiosOpts(config, { headers: profileHeaders, timeout: 8000 }, proxyUrl));
-                profileOk = true;
-                console.log(`[AUTH ✅] GetProfile (simples) OK: ${path}`);
+const sRes = await axios.get(simpleUrl, getAxiosOpts(config, { headers: profileHeaders, timeout: 8000 }, proxyUrl));
+let sdata = sRes.data;
+if (typeof sdata === 'string') {
+    try { sdata = JSON.parse(sdata.replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) {}
+}
+const simpleJsId = sdata?.js?.id;
+if (simpleJsId && String(simpleJsId) !== '0') {
+    profileOk = true;
+    console.log(`[AUTH ✅] GetProfile (simples) OK: ${path}`);
+}
             } catch (e) {
                 console.warn(`[AUTH] GetProfile simples erro: ${e.message}`);
             }
@@ -230,8 +235,10 @@ async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
 const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
 
 // Bypass: se já é URL final, devolve directo
-if ((cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
-    && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1')) {
+if (cleanCmd.includes('http')) {
+    console.log(`[LINK] cmd com http detetado — bypass create_link`);
+    return cleanCmd;
+}
     console.log(`[LINK] URL final detectado — bypass create_link`);
     return cleanCmd;
 }
