@@ -38,35 +38,36 @@ async function authenticate(config, proxyUrl = null) {
     // ===== Identidade MAG =====
     const shortHash = crypto.createHash('md5').update(macClean).digest('hex').toUpperCase();
     const deviceIdHash = crypto.createHash('md5').update(mac).digest('hex').toUpperCase();
-    const serialNumber = config.sn || ('8CA3' + shortHash.substring(4, 13));
-    const deviceId1 = config.id1 || '';
-    const deviceId2 = config.id2 || '';
+    // ===== Identidade MAG =====
+const serialNumber = config.sn || 'F12A65C0A7198';
+const deviceId1 = config.id1 || '';
+const deviceId2 = config.id2 || '';
 
-    const userAgent = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
-    const model = config.model || 'MAG250';
+const userAgent = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
+const model = config.model || 'MAG254';
 
-    // X-User-Agent completo — o my-i10 precisa disto
-    const xUserAgentFull = `Model: ${model}; SW: 2.18-r14-pub-250; STB_active: true; Device ID: ${deviceId1 || deviceIdHash}; Device ID 2: ${deviceId2 || deviceIdHash}; Signature: 88e76854; SN: ${serialNumber}`;
+// X-User-Agent curto (como a app)
+const xUserAgentShort = `Model: ${model}; Link: WiFi`;
 
-    const cookieBase = `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe%2FParis;`;
+const cookieBase = `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe%2FParis;`;
 
-    const baseHeaders = {
-        'Connection': 'close',
-        'User-Agent': userAgent,
-        'X-User-Agent': xUserAgentFull,
-        'Cache-Control': 'no-cache',
-        'X-Runtime-Info': 'render: gles; s_type: 250; s_ver: 0.2.18-r14;',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Cookie': cookieBase
-    };
+const baseHeaders = {
+    'Connection': 'close',
+    'User-Agent': userAgent,
+    'X-User-Agent': xUserAgentShort,
+    'Cache-Control': 'no-cache',
+    'X-Runtime-Info': 'render: gles; s_type: 254; s_ver: 0.2.18-r14-pub-250;',
+    'X-Requested-With': 'XMLHttpRequest',
+    'Cookie': cookieBase
+};
 
-    const metrics = JSON.stringify({
-        mac: mac, sn: serialNumber, model: 'MAG250',
-        type: 'stb', uid: '', random: ''
-    });
+const metrics = JSON.stringify({
+    mac: mac, sn: serialNumber, model: 'MAG254',
+    type: 'stb', uid: '', random: ''
+});
 
-    const VER = 'ImageDescription: 0.2.18-r23-250; ImageDate: Wed Aug 29 10:49:07 EEST 2018; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c';
-    const HW_VER = '1.7-BD-00';
+const VER = 'ImageDescription: 0.2.18-r14-pub-250; ImageDate: Wed Aug 29 10:49:07 EEST 2018; PORTAL version: 5.3.0; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x58c';
+const HW_VER = '0e53facd087819f7496701703261e084bfe6903a';
     const timestamp = String(Date.now());
 
     const endpointNames = ['portal.php', 'stalker2.php', 'server/load.php'];
@@ -87,12 +88,11 @@ async function authenticate(config, proxyUrl = null) {
         let responseSn = null;
         for (let attempt = 1; attempt <= 3 && !token; attempt++) {
             const hsParams = new URLSearchParams({
-                type: 'stb',
-                action: 'handshake',
-                mac: mac,                 // RESTAURADO
-                token: '',
-                JsHttpRequest: '1-xml'
-            });
+    type: 'stb',
+    action: 'handshake',
+    token: '',
+    JsHttpRequest: '1-xml'
+});
             try {
                 const hsRes = await axios.get(
                     `${fullUrl}${hsParams}`,
@@ -118,13 +118,12 @@ async function authenticate(config, proxyUrl = null) {
         }
         console.log(`[AUTH ✅] Handshake OK: ${path}`);
 
-        // ===== 2) Headers autenticados — Cookie COM token (restaurado) =====
-        const authenticatedCookie = `${cookieBase} token=${token}; access_token=${token};`;
-        const profileHeaders = {
-            ...baseHeaders,
-            'Authorization': `Bearer ${token}`,
-            'Cookie': authenticatedCookie
-        };
+ // ===== 2) Headers autenticados — Cookie SEM token/access_token =====
+const profileHeaders = {
+    ...baseHeaders,
+    'Authorization': `Bearer ${token}`,
+    'Cookie': cookieBase
+};
 
         // SN final: preferir o que o portal devolveu
         const finalSn = responseSn || serialNumber;
@@ -150,9 +149,8 @@ async function authenticate(config, proxyUrl = null) {
             if (typeof pdata === 'string') {
                 try { pdata = JSON.parse(pdata.replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) {}
             }
-            const status = pdata?.js?.status;
-            const hasProfile = pdata?.js && (pdata.js.id || pdata.js.name || pdata.js.mac);
-            if (status !== 2 && status !== '2' && hasProfile) {
+            const jsId = pdata?.js?.id;
+            if (jsId && String(jsId) !== '0') {
                 profileOk = true;
                 console.log(`[AUTH ✅] GetProfile OK: ${path}`);
             } else {
@@ -190,8 +188,8 @@ async function authenticate(config, proxyUrl = null) {
                 if (typeof adata === 'string') {
                     try { adata = JSON.parse(adata.replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) {}
                 }
-                const status = adata?.js?.status;
-                if (status !== 2 && status !== '2') {
+                const jsId = adata?.js?.id;
+                if (jsId && String(jsId) !== '0') {
                     profileOk = true;
                     console.log(`[AUTH ✅] GetProfile alternate OK: ${path}`);
                 }
