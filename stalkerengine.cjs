@@ -14,101 +14,213 @@ const CACHE_TTL = 10 * 60 * 1000;
 // ============================================================
 async function authenticate(config, proxyUrl = null) {
     const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
+    const macClean = mac.replace(/:/g, '').toUpperCase();
     const cleanBase = config.url.trim().replace(/\/$/, "");
-    const cacheKey = `auth_${cleanBase}_${mac}`;
 
+    let baseHost, baseProto, basePort = '', basePath = '';
+    try {
+        const u = new URL(cleanBase);
+        baseProto = u.protocol.replace(':', '');
+        baseHost = u.hostname;
+        basePort = u.port || '';
+        basePath = u.pathname.replace(/\/$/, '').replace(/\/c$/i, '').replace(/\/stalker_portal$/i, '');
+    } catch (e) {
+        console.error('[AUTH] URL inválido:', cleanBase);
+        return null;
+    }
+
+    const cacheKey = `auth_${cleanBase}_${mac}`;
     if (authCache.has(cacheKey)) {
         const cached = authCache.get(cacheKey);
         if (Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
     }
 
-    const fakeResidencialIP = '188.81.121.45';
-    const deviceId = crypto.createHash('md5').update(mac).digest('hex').toUpperCase();
-    const shortHash = crypto.createHash('md5').update(mac).digest('hex').substring(0, 13).toUpperCase();
-    const serialNumber = `8CA3${shortHash.substring(4)}`;
+    // ===== Identidade MAG =====
+    const shortHash = crypto.createHash('md5').update(macClean).digest('hex').toUpperCase();
+    const deviceIdHash = crypto.createHash('md5').update(mac).digest('hex').toUpperCase();
+    const serialNumber = config.sn || ('8CA3' + shortHash.substring(4, 13));
+    const deviceId1 = config.id1 || '';
+    const deviceId2 = config.id2 || '';
 
-    const universalHeaders = {
-        'User-Agent': 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
-        'X-User-Agent': `Model: MAG250; SW: 2.18-r14-pub-250; STB_active: true; Device ID: ${deviceId}; Device ID 2: ${deviceId}; Signature: 88e76854; SN: ${serialNumber}`,
-        'Referer': `${cleanBase}/c/`,
-        'Accept': 'application/json, text/javascript, */*; q=0.01',
+    const userAgent = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
+    const model = config.model || 'MAG250';
+
+    // X-User-Agent completo — o my-i10 precisa disto
+    const xUserAgentFull = `Model: ${model}; SW: 2.18-r14-pub-250; STB_active: true; Device ID: ${deviceId1 || deviceIdHash}; Device ID 2: ${deviceId2 || deviceIdHash}; Signature: 88e76854; SN: ${serialNumber}`;
+
+    const cookieBase = `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe%2FParis;`;
+
+    const baseHeaders = {
+        'Connection': 'close',
+        'User-Agent': userAgent,
+        'X-User-Agent': xUserAgentFull,
+        'Cache-Control': 'no-cache',
         'X-Runtime-Info': 'render: gles; s_type: 250; s_ver: 0.2.18-r14;',
         'X-Requested-With': 'XMLHttpRequest',
-        'X-Forwarded-For': fakeResidencialIP,
-        'X-Real-IP': fakeResidencialIP,
-        'Client-IP': fakeResidencialIP,
-        'Cookie': `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe/Lisbon;`
+        'Cookie': cookieBase
     };
 
-    const paths = ['/c/portal.php', '/portal.php', '/server/load.php', '/stalker_portal/server/load.php'];
+    const metrics = JSON.stringify({
+        mac: mac, sn: serialNumber, model: 'MAG250',
+        type: 'stb', uid: '', random: ''
+    });
 
-    console.log(`[STB-EMU MODE] Tentando enganar portal: ${cleanBase}`);
+    const VER = 'ImageDescription: 0.2.18-r23-250; ImageDate: Wed Aug 29 10:49:07 EEST 2018; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c';
+    const HW_VER = '1.7-BD-00';
+    const timestamp = String(Date.now());
 
-    for (const path of paths) {
-        const fullUrl = `${cleanBase}${path}?`;
+    const endpointNames = ['portal.php', 'stalker2.php', 'server/load.php'];
+    const pathsToTry = [];
+    for (const ep of endpointNames) {
+        if (basePath) pathsToTry.push(`${basePath}/${ep}`);
+        pathsToTry.push(`/c/${ep}`);
+        pathsToTry.push(`/${ep}`);
+    }
+    const uniquePaths = [...new Set(pathsToTry)];
+    const baseUrl = `${baseProto}://${baseHost}${basePort ? ':' + basePort : ''}`;
+
+    for (const path of uniquePaths) {
+        const fullUrl = `${baseUrl}${path}?`;
+
+        // ===== 1) HANDSHAKE com mac no query (restaurado) =====
+        let token = null;
+        let responseSn = null;
+        for (let attempt = 1; attempt <= 3 && !token; attempt++) {
+            const hsParams = new URLSearchParams({
+                type: 'stb',
+                action: 'handshake',
+                mac: mac,                 // RESTAURADO
+                token: '',
+                JsHttpRequest: '1-xml'
+            });
+            try {
+                const hsRes = await axios.get(
+                    `${fullUrl}${hsParams}`,
+                    getAxiosOpts(config, { headers: baseHeaders, timeout: 8000 }, proxyUrl)
+                );
+                let data = hsRes.data;
+                if (typeof data === 'string') {
+                    try { data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) {}
+                }
+                if (data?.js?.token) {
+                    token = data.js.token;
+                    responseSn = data.js.sn || null;   // RESTAURADO
+                    break;
+                }
+            } catch (e) {
+                if (attempt < 3) await new Promise(r => setTimeout(r, 1000));
+            }
+        }
+
+        if (!token) {
+            console.warn(`[AUTH ❌] Handshake falhou: ${path}`);
+            continue;
+        }
+        console.log(`[AUTH ✅] Handshake OK: ${path}`);
+
+        // ===== 2) Headers autenticados — Cookie COM token (restaurado) =====
+        const authenticatedCookie = `${cookieBase} token=${token}; access_token=${token};`;
+        const profileHeaders = {
+            ...baseHeaders,
+            'Authorization': `Bearer ${token}`,
+            'Cookie': authenticatedCookie
+        };
+
+        // SN final: preferir o que o portal devolveu
+        const finalSn = responseSn || serialNumber;
+
+        // ===== 3) GET_PROFILE completo (22 params) =====
+        const profileParams = {
+            type: 'stb', action: 'get_profile', mac: mac, hd: '1',
+            ver: VER, num_banks: '2', sn: finalSn, stb_type: 'MAG250',
+            client_type: 'STB', image_version: '218', video_out: 'hdmi',
+            device_id: deviceId1, device_id2: deviceId2, signature: '',
+            auth_second_step: '0', hw_version: HW_VER, hw_version_2: HW_VER,
+            not_valid_token: '0', metrics: metrics, timestamp: timestamp,
+            api_signature: '261', JsHttpRequest: '1-xml'
+        };
+
+        let profileOk = false;
         try {
-            const handshakeUrl = `${fullUrl}type=stb&action=handshake&mac=${encodeURIComponent(mac)}&JsHttpRequest=1-xml`;
-            const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: universalHeaders, timeout: 5000 }, proxyUrl));
-            let data = res.data;
-            if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
-            if (data?.js?.token) {
-                const token = data.js.token;
-                console.log(`[AUTH SUCCESS] Servidor enganado em: ${path}`);
-                universalHeaders.Authorization = `Bearer ${token}`;
-                universalHeaders.Cookie += ` token=${token}; access_token=${token};`;
-                try { await axios.get(`${fullUrl}type=stb&action=get_profile&token=${token}&JsHttpRequest=1-xml`, getAxiosOpts(config, { headers: universalHeaders })); } catch (e) { }
-                const result = {
-                    api: fullUrl,
-                    apiAlt: fullUrl.replace(/\/[^\/]+$/, '/server/load.php?'),
-                    token,
-                    authData: { sn: data.js.sn || deviceId.substring(0, 13), headers: universalHeaders }
-                };
-                authCache.set(cacheKey, { data: result, timestamp: Date.now() });
-                return result;
+            const profRes = await axios.get(
+                `${fullUrl}${new URLSearchParams(profileParams)}`,
+                getAxiosOpts(config, { headers: profileHeaders, timeout: 8000 }, proxyUrl)
+            );
+            let pdata = profRes.data;
+            if (typeof pdata === 'string') {
+                try { pdata = JSON.parse(pdata.replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) {}
+            }
+            const status = pdata?.js?.status;
+            const hasProfile = pdata?.js && (pdata.js.id || pdata.js.name || pdata.js.mac);
+            if (status !== 2 && status !== '2' && hasProfile) {
+                profileOk = true;
+                console.log(`[AUTH ✅] GetProfile OK: ${path}`);
+            } else {
+                console.warn(`[AUTH] GetProfile rejeitado (status=${status}): ${path}`);
             }
         } catch (e) {
-            console.warn(`[AUTH SCAN] ${path} recusado (Status: ${e.response?.status || 'OFFLINE'})`);
+            console.warn(`[AUTH] GetProfile erro: ${e.message}`);
         }
-    }
 
-// Fallback clássico (método antigo, sem IP falso)
-console.log(`[AUTH] Caminhos modernos falharam. A tentar método clássico...`);
-const classicBase = cleanBase.replace(/\/c$/, '');
-const classicPaths = ['/c/portal.php', '/stalker_portal/c/portal.php', '/portal.php', '/server/load.php'];
+        // ===== 4) Fallback: get_profile simples (só token, como no antigo) =====
+        if (!profileOk) {
+            try {
+                const simpleUrl = `${fullUrl}type=stb&action=get_profile&token=${token}&JsHttpRequest=1-xml`;
+                await axios.get(simpleUrl, getAxiosOpts(config, { headers: profileHeaders, timeout: 8000 }, proxyUrl));
+                profileOk = true;
+                console.log(`[AUTH ✅] GetProfile (simples) OK: ${path}`);
+            } catch (e) {
+                console.warn(`[AUTH] GetProfile simples erro: ${e.message}`);
+            }
+        }
 
-for (const path of classicPaths) {
-    const fullUrl = `${classicBase}${path}?`;
-    try {
-        const handshakeUrl = `${fullUrl}type=stb&action=handshake&mac=${encodeURIComponent(mac)}&JsHttpRequest=1-xml`;
-        const classicHeaders = {
-    'User-Agent': 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
-    'Referer': `${classicBase}/c/`,
-    'Accept': '*/*',
-    'Connection': 'keep-alive',
-    'Cookie': `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe/Lisbon;`
-};
-        const res = await axios.get(handshakeUrl, getAxiosOpts(config, { headers: classicHeaders, timeout: 8000 }, proxyUrl));
-        let data = res.data;
-        if (typeof data === 'string') data = JSON.parse(data.replace(/\/\*[\s\S]*?\*\//g, "").trim());
-        if (data?.js?.token) {
-            const token = data.js.token;
-            console.log(`[AUTH SUCCESS] Clássico funcionou em: ${path}`);
-            classicHeaders.Authorization = `Bearer ${token}`;
-            classicHeaders.Cookie += ` token=${token}; access_token=${token};`;
+        // ===== 5) Fallback: alternate (método J) =====
+        if (!profileOk) {
+            const altParams = {
+                type: 'stb', action: 'get_profile', hd: '1', num_banks: '2',
+                sn: finalSn, client_type: 'STB', video_out: 'hdmi',
+                auth_second_step: '0', not_valid_token: '0', JsHttpRequest: '1-xml'
+            };
+            try {
+                const altRes = await axios.get(
+                    `${fullUrl}${new URLSearchParams(altParams)}`,
+                    getAxiosOpts(config, { headers: profileHeaders, timeout: 8000 }, proxyUrl)
+                );
+                let adata = altRes.data;
+                if (typeof adata === 'string') {
+                    try { adata = JSON.parse(adata.replace(/\/\*[\s\S]*?\*\//g, "").trim()); } catch (e) {}
+                }
+                const status = adata?.js?.status;
+                if (status !== 2 && status !== '2') {
+                    profileOk = true;
+                    console.log(`[AUTH ✅] GetProfile alternate OK: ${path}`);
+                }
+            } catch (e) {
+                console.warn(`[AUTH] GetProfile alt erro: ${e.message}`);
+            }
+        }
+
+        if (profileOk) {
+            // apiAlt path-aware: mantém /c/ se o api tiver /c/ (RESTAURADO)
+            const apiAlt = fullUrl.replace(/\/[^\/]+\?$/, '/server/load.php?');
             const result = {
-                api: `${classicBase}${path}?`,
-                apiAlt: `${classicBase}/server/load.php?`,
-                token,
-                authData: { sn: data.js.sn || classicHeaders.sn, headers: classicHeaders }
+                api: fullUrl,
+                apiAlt: apiAlt,
+                token: token,
+                authData: {
+                    sn: finalSn,
+                    signature: '',
+                    deviceId: deviceId1,
+                    deviceId2: deviceId2,
+                    headers: profileHeaders
+                }
             };
             authCache.set(cacheKey, { data: result, timestamp: Date.now() });
             return result;
         }
-    } catch (e) {
-        console.warn(`[AUTH SCAN] Clássico recusado em ${path} (${e.message})`);
     }
-}
-    console.error(`[AUTH FATAL] Nenhum caminho ou perfil funcionou para este MAC.`);
+
+    console.error(`[AUTH FATAL] Nenhum endpoint funcionou: ${mac}`);
     return null;
 }
 
