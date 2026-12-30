@@ -556,6 +556,14 @@ if (!global.metaShield) global.metaShield = {};
 if (!global.hlsCache) global.hlsCache = {};
 if (!global.hlsStartTime) global.hlsStartTime = {};
     // ===== CAMINHO 1: my-i10 (URL final) =====
+
+    if (isURLFinal) {
+    // Já é URL final (ex: http://fukkyour.com:8080/play/...?ext=.ts)
+    // 302 directo ao CDN: o AVPlay consome até ao fim sem polling de m3u8
+    console.log(`[META] isURLFinal → 302 direct: ${cleanCmd.slice(0, 80)}`);
+    return res.redirect(302, cleanCmd);
+}
+/*    
     if (isURLFinal) {
     const uuidMatch = cleanCmd.match(/\/play\/link\/(in0-[^?]+)/i);
     const uuid = uuidMatch ? uuidMatch[1] : cleanCmd;
@@ -640,7 +648,7 @@ ${segUrl}
     console.log(`[HLS] seq=${currentSeq} segDur=${SEG_DUR} (${sourceMethod}) → my-i10`);
     return res.send(m3u8);
 }
-
+*/
     // ============ CAMINHO 2: tit4nium / fenixtv ============
 
     // ✅ NOVO: Android/VLC — redirect directo (sem fake TS)
