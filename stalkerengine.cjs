@@ -228,41 +228,55 @@ async function authenticate(config, proxyUrl = null) {
 // 2. CRIAÇÃO DE LINK (create_link unificado)
 // ============================================================
 async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
-    // Se já é URL http completo (fukkyour), devolve directo
-    if ((stalkerCmd.startsWith('http://') || stalkerCmd.startsWith('https://'))
-        && !stalkerCmd.includes('localhost') && !stalkerCmd.includes('127.0.0.1')) {
-        return stalkerCmd;
-    }
+    // Limpar prefixo ffmpeg/ffrt ANTES de verificar URL
+const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
 
-    const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
-    const seriesParam = sNum ? `&series=${sNum}` : '';
-    // Limpar prefixo ffmpeg/ffrt do cmd antes de enviar
-    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+// Bypass: se já é URL final, devolve directo
+if ((cleanCmd.startsWith('http://') || cleanCmd.startsWith('https://'))
+    && !cleanCmd.includes('localhost') && !cleanCmd.includes('127.0.0.1')) {
+    console.log(`[LINK] URL final detectado — bypass create_link`);
+    return cleanCmd;
+}
+
+const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
+const seriesParam = sNum ? `&series=${sNum}` : '';
 
     const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 8000 }, config.proxy);
 
     // Igual à app: force_ch_link_check=0, SEM long_lived, com retry até 3x (1s)
     for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-            const linkUrl = `${auth.api}type=${cmdType}&action=create_link` +
-                `&cmd=${encodeURIComponent(cleanCmd)}${seriesParam}` +
-                `&sn=${auth.authData.sn}&token=${auth.token}` +
-                `&forced_storage=0&disable_ad=0&Download=0` +
-                `&force_ch_link_check=0&JsHttpRequest=1-xml`;
+    try {
+        const linkUrl = `${auth.api}type=${cmdType}&action=create_link` +
+            `&cmd=${encodeURIComponent(cleanCmd)}${seriesParam}` +
+            `&R2=` +
+            `&forced_storage=0&disable_ad=0&Download=0` +
+            `&force_ch_link_check=0&JsHttpRequest=1-xml`;
 
-            const res = await axios.get(linkUrl, opts).catch(() => ({}));
-            const js = res.data?.js;
-            const url = extractUrl(js);
-            if (url) {
-                console.log(`[LINK] create_link OK (attempt ${attempt}): ${url.substring(0, 80)}`);
-                return url;
-            }
-            console.log(`[LINK] create_link vazio/parcial (attempt ${attempt}), refreshing token...`);
-        } catch (e) {
-            console.log(`[LINK] create_link erro (attempt ${attempt}): ${e.message}`);
+        const res = await axios.get(linkUrl, opts).catch(() => ({}));
+        const js = res.data?.js;
+        const url = extractUrl(js);
+        if (url) {
+            console.log(`[LINK] create_link OK (attempt ${attempt}): ${url.substring(0, 80)}`);
+            return url;
         }
-        if (attempt < 3) await new Promise(r => setTimeout(r, 1000));
+        console.log(`[LINK] create_link vazio (attempt ${attempt}), refreshing token...`);
+
+        // ✅ Refresh token antes do próximo retry (como a app faz)
+        if (attempt < 3) {
+            const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
+            const cleanBase = config.url.trim().replace(/\/$/, "");
+            authCache.delete(`auth_${cleanBase}_${mac}`);
+            const newAuth = await authenticate(config, config.proxy);
+            if (newAuth) {
+                auth = newAuth;
+                opts.headers = auth.authData.headers;
+            }
+        }
+    } catch (e) {
+        console.log(`[LINK] create_link erro (attempt ${attempt}): ${e.message}`);
     }
+    if (attempt < 3) await new Promise(r => setTimeout(r, 1000));
+}
 
     return null;
 }
