@@ -644,32 +644,13 @@ async getStreams(type, id, configBase64, host) {
         // (o meta-shield do server.cjs trata do create_link)
         if (type === 'tv' && config?.useDirect !== false) {
     const decodedCmd = decodeURIComponent(sId);
-    const cleanForCheck = decodedCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-
-    const isDirectUrl = (cleanForCheck.startsWith('http://') || cleanForCheck.startsWith('https://'))
-        && !cleanForCheck.includes('localhost') && !cleanForCheck.includes('127.0.0.1');
-
-    if (isDirectUrl) {
-        // URL final (ex: fukkyour.com) → mandar directo ao AVPlay
-        console.log(`[STREAMS] TV direct URL → AVPlay (${cleanForCheck.slice(0, 70)})`);
-        streams.push({
-            name: '🟢 ' + name,
-            url: cleanForCheck,
-            title: '⚡ Directo TV',
-            behaviorHints: { notWebReady: true },
-            contentType: 'video/mp2t'
-        });
-        directAdded = true;
-    } else {
-        // Só portais com cmd/play_token passam pelo /meta/
-        const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
-        streams.push({
-            name: '🟢 ' + name,
-            url: finalUrl,
-            title: '⚡ Directo TV (HLS)'
-        });
-        directAdded = true;
-    }
+    const finalUrl = `https://${host}/meta/${encodeURIComponent(configBase64)}/${lIdx}/${encodeURIComponent(decodedCmd)}.m3u8`;
+    streams.push({ 
+        name: '🟢 ' + name, 
+        url: finalUrl, 
+        title: '⚡ Directo TV (HLS)'
+    });
+    directAdded = true;
 
     if (config?.useProxy !== false) {
         streams.push({
