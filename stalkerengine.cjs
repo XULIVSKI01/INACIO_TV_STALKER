@@ -239,12 +239,9 @@ if (cleanCmd.includes('http')) {
     console.log(`[LINK] cmd com http detetado — bypass create_link`);
     return cleanCmd;
 }
-    console.log(`[LINK] URL final detectado — bypass create_link`);
-    return cleanCmd;
-}
+    
 
 const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
-const seriesParam = sNum ? `&series=${sNum}` : '';
 
     const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 8000 }, config.proxy);
 
