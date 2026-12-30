@@ -49,9 +49,11 @@ if (!global.streamLinkCache) global.streamLinkCache = {};
 
 const addon = {
     getAxiosOpts(config, extraOpts = {}) {
-        let opts = { ...extraOpts };
-        const httpsAgent = new https.Agent({ rejectUnauthorized: false });
-        opts.httpsAgent = httpsAgent;
+    return {
+        ...extraOpts,
+        httpsAgent: new https.Agent({ rejectUnauthorized: false })
+    };
+},
         if (config && config.proxy) {
             const proxyStr = config.proxy.trim();
             if (proxyStr.startsWith('socks')) {
@@ -703,11 +705,10 @@ async getStreams(type, id, configBase64, host) {
                     const promise = (async () => {
     // ✅ Bypass: se realCmd já é URL final (my-i10), usar directamente sem create_link
     const cleanForCheck = realCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
-    if ((cleanForCheck.startsWith('http://') || cleanForCheck.startsWith('https://'))
-        && !cleanForCheck.includes('localhost') && !cleanForCheck.includes('127.0.0.1')) {
-        console.log(`[LINK] URL final detectado — bypass create_link`);
-        return cleanForCheck;
-    }
+if (cleanForCheck.includes('http')) {
+    console.log(`[LINK] cmd com http detetado — bypass create_link`);
+    return cleanForCheck;
+}
     
     let url = await engine.createStreamLink(auth, config, realCmd, type, sNum);
                         if (!url || url.trim() === "") {
