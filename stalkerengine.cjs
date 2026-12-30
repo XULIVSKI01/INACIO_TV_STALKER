@@ -228,50 +228,40 @@ async function authenticate(config, proxyUrl = null) {
 // 2. CRIAÇÃO DE LINK (create_link unificado)
 // ============================================================
 async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
-    // ✅ Se cmd já é URL final, retornar directamente sem create_link
+    // Se já é URL http completo (fukkyour), devolve directo
     if ((stalkerCmd.startsWith('http://') || stalkerCmd.startsWith('https://'))
-    && !stalkerCmd.includes('localhost') && !stalkerCmd.includes('127.0.0.1')) {
-    console.log(`[LINK] Cmd já é URL final — sem create_link`);
-    return stalkerCmd;
-}
+        && !stalkerCmd.includes('localhost') && !stalkerCmd.includes('127.0.0.1')) {
+        return stalkerCmd;
+    }
+
     const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
     const seriesParam = sNum ? `&series=${sNum}` : '';
-    const chCheck = type === "tv" ? "&force_ch_link_check=1" : "";
-    const realCmd = stalkerCmd;
+    // Limpar prefixo ffmpeg/ffrt do cmd antes de enviar
+    const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
 
-    const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 5000 }, config.proxy);
+    const opts = getAxiosOpts(config, { headers: auth.authData.headers, timeout: 8000 }, config.proxy);
 
-    // Lista de variantes, por ordem de tentativa
-    const variants = [
-        // 1. cmd sem long_lived (o que funciona no HuggingFace)
-        { url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-xml` },
-        // 2. cmd com long_lived
-        { url: () => `${auth.api}type=${cmdType}&action=create_link&cmd=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-xml` },
-        // 3. video_id sem long_lived
-        { url: () => `${auth.api}type=${cmdType}&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-xml` },
-        // 4. video_id com long_lived
-        { url: () => `${auth.api}type=${cmdType}&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-xml` }
-    ];
-
-    // Séries — variantes adicionais
-    if (type === "series") {
-        variants.push({ url: () => `${auth.api}type=series&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-xml` });
-        variants.push({ url: () => `${auth.api}type=series&action=create_link&video_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-xml` });
-    }
-
-    // Filmes e séries — movie_id
-    if (type === "series" || type === "movie") {
-        variants.push({ url: () => `${auth.api}type=vod&action=create_link&movie_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&JsHttpRequest=1-xml` });
-        variants.push({ url: () => `${auth.api}type=vod&action=create_link&movie_id=${encodeURIComponent(realCmd)}${seriesParam}&sn=${auth.authData.sn}&token=${auth.token}${chCheck}&long_lived=1&JsHttpRequest=1-xml` });
-    }
-
-    // Tentar cada variante até uma devolver URL válido
-    for (const v of variants) {
+    // Igual à app: force_ch_link_check=0, SEM long_lived, com retry até 3x (1s)
+    for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-            const res = await axios.get(v.url(), opts).catch(() => ({}));
-            const url = extractUrl(res.data?.js);
-            if (url) return url;
-        } catch(e) { continue; }
+            const linkUrl = `${auth.api}type=${cmdType}&action=create_link` +
+                `&cmd=${encodeURIComponent(cleanCmd)}${seriesParam}` +
+                `&sn=${auth.authData.sn}&token=${auth.token}` +
+                `&forced_storage=0&disable_ad=0&Download=0` +
+                `&force_ch_link_check=0&JsHttpRequest=1-xml`;
+
+            const res = await axios.get(linkUrl, opts).catch(() => ({}));
+            const js = res.data?.js;
+            const url = extractUrl(js);
+            if (url) {
+                console.log(`[LINK] create_link OK (attempt ${attempt}): ${url.substring(0, 80)}`);
+                return url;
+            }
+            console.log(`[LINK] create_link vazio/parcial (attempt ${attempt}), refreshing token...`);
+        } catch (e) {
+            console.log(`[LINK] create_link erro (attempt ${attempt}): ${e.message}`);
+        }
+        if (attempt < 3) await new Promise(r => setTimeout(r, 1000));
     }
 
     return null;
