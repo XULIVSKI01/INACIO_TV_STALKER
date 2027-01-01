@@ -562,23 +562,34 @@ if (isURLFinal) {
     if (!global.hlsCache) global.hlsCache = {};
     if (!global.hlsStartTime) global.hlsStartTime = {};
 
-    // ===== 1) Obter URL inicial (uma vez) =====
-    // A app obtém UM URL via create_link e usa-o até ao fim.
-    // Não faz create_link novo durante reprodução.
+    const SEG_DUR = 60;   // 60s por segmento (cycle de refresh)
+
+    if (!global.hlsStartTime[key]) global.hlsStartTime[key] = now;
+    const elapsed = Math.floor((now - global.hlsStartTime[key]) / 1000);
+    const currentSeq = Math.floor(elapsed / SEG_DUR);
+
     let url = null;
-    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 600000)) {
-        // Cache 10 min — URL inicial é estável
+    let rotated = false;
+    let sourceMethod = 'cache';
+
+    // Cache 60s → URL renovado a cada segmento
+    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 60000)) {
         url = global.hlsCache[key].url;
+        sourceMethod = 'cache';
     }
 
     if (!url) {
         try {
             const auth = await engine.authenticate(configData, configData.proxy);
             if (auth) {
-                url = await engine.createStreamLink(auth, configData, cleanCmd, 'tv');
-                if (url) {
-                    global.hlsCache[key] = { url, timestamp: now };
-                    console.log(`[HLS] URL inicial: ${url.substring(0, 80)}`);
+                const prevUrl = global.hlsCache[key] ? global.hlsCache[key].url : null;
+                const newUrl = await engine.createStreamLink(auth, configData, cleanCmd, 'tv');
+                if (newUrl) {
+                    url = newUrl;
+                    rotated = prevUrl ? (newUrl !== prevUrl) : false;
+                    sourceMethod = 'create_link';
+                    global.hlsCache[key] = { url, timestamp: now, seq: currentSeq };
+                    console.log(`[HLS] create_link seq=${currentSeq} ${rotated ? '✅ ROTOU' : '↺ mesmo URL'}: ${url.substring(0, 80)}`);
                 }
             }
         } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
@@ -586,18 +597,11 @@ if (isURLFinal) {
 
     if (!url) return res.status(502).send("Sem link");
 
-    // ===== 2) Devolver m3u8 simples com 1 segmento =====
-    // TARGETDURATION curto → AVPlay re-fetch m3u8 frequentemente
-    // Cada re-fetch recebe o MESMO URL (app faz igual)
-    const SEG_DUR = 10;
-
-    if (!global.hlsStartTime[key]) global.hlsStartTime[key] = now;
-    const elapsed = Math.floor((now - global.hlsStartTime[key]) / 1000);
-    const currentSeq = Math.floor(elapsed / SEG_DUR);
-
-    // Query param diferente por segmento (para AVPlay "ver" segmento novo)
     const sep = url.includes('?') ? '&' : '?';
     const segUrl = `${url}${sep}_hls=${key}_${currentSeq}`;
+
+    // Discontinuity quando o URL mudou — força o AVPlay a reabrir com JWT novo
+    const discontinuity = rotated ? '#EXT-X-DISCONTINUITY\n' : '';
 
     const m3u8 = `#EXTM3U
 #EXT-X-VERSION:3
@@ -605,17 +609,17 @@ if (isURLFinal) {
 #EXT-X-MEDIA-SEQUENCE:${currentSeq}
 #EXT-X-PLAYLIST-TYPE:EVENT
 #EXT-X-INDEPENDENT-SEGMENTS
-#EXTINF:${SEG_DUR}.0,
+${discontinuity}#EXTINF:${SEG_DUR}.0,
 ${segUrl}
 `;
 
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    console.log(`[HLS] seq=${currentSeq} (1 seg × ${SEG_DUR}s, static URL)`);
+    console.log(`[HLS] seq=${currentSeq} (${SEG_DUR}s) ${rotated ? 'ROTATED' : sourceMethod}`);
     return res.send(m3u8);
 }
-    
+
 /*    
     if (isURLFinal) {
     const uuidMatch = cleanCmd.match(/\/play\/link\/(in0-[^?]+)/i);
