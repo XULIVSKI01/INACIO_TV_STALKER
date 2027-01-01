@@ -42,11 +42,8 @@ const deviceId1 = config.id1 || '';
 const deviceId2 = config.id2 || '';
 
 const userAgent = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
-const model = config.model || 'MAG254';
-
-// X-User-Agent curto (como a app)
-const xUserAgentShort = `Model: ${model}; Link: WiFi`;
-
+// X-User-Agent hardcoded MAG254 (constante da app — nunca usa config.model)
+const xUserAgentShort = 'Model: MAG254; Link: WiFi';
 const cookieBase = `mac=${encodeURIComponent(mac)}; stb_lang=en; timezone=Europe%2FParis;`;
 
 const baseHeaders = {
@@ -231,13 +228,19 @@ if (simpleJsId && String(simpleJsId) !== '0') {
 // 2. CRIAÇÃO DE LINK (create_link unificado)
 // ============================================================
 async function createStreamLink(auth, config, stalkerCmd, type, sNum = null) {
-    // Limpar prefixo ffmpeg/ffrt ANTES de verificar URL
-const cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
+let cleanCmd = stalkerCmd.replace(/^['"`]?(ffrt|ffmpeg|ffrt2|rtmp)['"`]?\s+/i, "").trim();
 
-// Bypass: se já é URL final, devolve directo
+// Se começar por "auto ", a app remove o prefixo e devolve direto (Xtream convention)
+if (cleanCmd.startsWith('auto ')) {
+    console.log(`[LINK] cmd "auto" detetado — retornar URL directo`);
+    return cleanCmd.replace(/^auto\s+/i, '').trim();
+}
+
+// Bypass: se já é URL final (com http), devolve directo
 if (cleanCmd.includes('http')) {
     console.log(`[LINK] cmd com http detetado — bypass create_link`);
     return cleanCmd;
+}urn cleanCmd;
 }
     
 
