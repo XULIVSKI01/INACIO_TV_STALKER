@@ -573,7 +573,7 @@ if (isURLFinal) {
     let sourceMethod = 'cache';
 
     // Cache 60s → URL renovado a cada segmento
-    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 60000)) {
+    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 50000)) {
         url = global.hlsCache[key].url;
         sourceMethod = 'cache';
     }
