@@ -240,7 +240,6 @@ if (cleanCmd.startsWith('auto ')) {
 if (cleanCmd.includes('http')) {
     console.log(`[LINK] cmd com http detetado — bypass create_link`);
     return cleanCmd;
-}urn cleanCmd;
 }
     
 
