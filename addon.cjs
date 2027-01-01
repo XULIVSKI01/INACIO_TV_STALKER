@@ -49,33 +49,30 @@ if (!global.streamLinkCache) global.streamLinkCache = {};
 
 const addon = {
     getAxiosOpts(config, extraOpts = {}) {
-    return {
-        ...extraOpts,
-        httpsAgent: new https.Agent({ rejectUnauthorized: false })
-    };
-},
-        if (config && config.proxy) {
-            const proxyStr = config.proxy.trim();
-            if (proxyStr.startsWith('socks')) {
-                const agent = new SocksProxyAgent(proxyStr);
-                agent.options.rejectUnauthorized = false;
-                opts.httpAgent = agent;
-                opts.httpsAgent = agent;
-            } else if (proxyStr.startsWith('http')) {
-                try {
-                    const p = new URL(proxyStr);
-                    opts.proxy = {
-                        protocol: p.protocol.replace(':', ''),
-                        host: p.hostname,
-                        port: parseInt(p.port),
-                        auth: p.username ? { username: decodeURIComponent(p.username), password: decodeURIComponent(p.password) } : undefined
-                    };
-                } catch(e) {}
-            }
+    let opts = { ...extraOpts };
+    const httpsAgent = new https.Agent({ rejectUnauthorized: false });
+    opts.httpsAgent = httpsAgent;
+    if (config && config.proxy) {
+        const proxyStr = config.proxy.trim();
+        if (proxyStr.startsWith('socks')) {
+            const agent = new SocksProxyAgent(proxyStr);
+            agent.options.rejectUnauthorized = false;
+            opts.httpAgent = agent;
+            opts.httpsAgent = agent;
+        } else if (proxyStr.startsWith('http')) {
+            try {
+                const p = new URL(proxyStr);
+                opts.proxy = {
+                    protocol: p.protocol.replace(':', ''),
+                    host: p.hostname,
+                    port: parseInt(p.port),
+                    auth: p.username ? { username: decodeURIComponent(p.username), password: decodeURIComponent(p.password) } : undefined
+                };
+            } catch(e) {}
         }
-        return opts;
-    },
-
+    }
+    return opts;
+},
     parseConfig(configBase64) {
         try { 
             const decoded = Buffer.from(decodeURIComponent(configBase64), 'base64').toString('utf8');
