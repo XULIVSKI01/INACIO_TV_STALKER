@@ -557,12 +557,65 @@ if (!global.hlsCache) global.hlsCache = {};
 if (!global.hlsStartTime) global.hlsStartTime = {};
     // ===== CAMINHO 1: my-i10 (URL final) =====
 
-    if (isURLFinal) {
-    // Já é URL final (ex: http://fukkyour.com:8080/play/...?ext=.ts)
-    // 302 directo ao CDN: o AVPlay consome até ao fim sem polling de m3u8
-    console.log(`[META] isURLFinal → 302 direct: ${cleanCmd.slice(0, 80)}`);
-    return res.redirect(302, cleanCmd);
+if (isURLFinal) {
+    const key = config.slice(0, 20) + '_' + channelId;
+    if (!global.hlsCache) global.hlsCache = {};
+    if (!global.hlsStartTime) global.hlsStartTime = {};
+
+    // ===== 1) Obter URL inicial (uma vez) =====
+    // A app obtém UM URL via create_link e usa-o até ao fim.
+    // Não faz create_link novo durante reprodução.
+    let url = null;
+    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 600000)) {
+        // Cache 10 min — URL inicial é estável
+        url = global.hlsCache[key].url;
+    }
+
+    if (!url) {
+        try {
+            const auth = await engine.authenticate(configData, configData.proxy);
+            if (auth) {
+                url = await engine.createStreamLink(auth, configData, cleanCmd, 'tv');
+                if (url) {
+                    global.hlsCache[key] = { url, timestamp: now };
+                    console.log(`[HLS] URL inicial: ${url.substring(0, 80)}`);
+                }
+            }
+        } catch(e) { console.log(`[HLS] Erro: ${e.message}`); }
+    }
+
+    if (!url) return res.status(502).send("Sem link");
+
+    // ===== 2) Devolver m3u8 simples com 1 segmento =====
+    // TARGETDURATION curto → AVPlay re-fetch m3u8 frequentemente
+    // Cada re-fetch recebe o MESMO URL (app faz igual)
+    const SEG_DUR = 10;
+
+    if (!global.hlsStartTime[key]) global.hlsStartTime[key] = now;
+    const elapsed = Math.floor((now - global.hlsStartTime[key]) / 1000);
+    const currentSeq = Math.floor(elapsed / SEG_DUR);
+
+    // Query param diferente por segmento (para AVPlay "ver" segmento novo)
+    const sep = url.includes('?') ? '&' : '?';
+    const segUrl = `${url}${sep}_hls=${key}_${currentSeq}`;
+
+    const m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:${SEG_DUR}
+#EXT-X-MEDIA-SEQUENCE:${currentSeq}
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXTINF:${SEG_DUR}.0,
+${segUrl}
+`;
+
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    console.log(`[HLS] seq=${currentSeq} (1 seg × ${SEG_DUR}s, static URL)`);
+    return res.send(m3u8);
 }
+    
 /*    
     if (isURLFinal) {
     const uuidMatch = cleanCmd.match(/\/play\/link\/(in0-[^?]+)/i);
