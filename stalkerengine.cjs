@@ -236,10 +236,17 @@ if (cleanCmd.startsWith('auto ')) {
     return cleanCmd.replace(/^auto\s+/i, '').trim();
 }
 
-// Bypass: se já é URL final (com http), devolve directo
-if (cleanCmd.includes('http')) {
-    console.log(`[LINK] cmd com http detetado — bypass create_link`);
+// Bypass só para URLs ESTÁVEIS (fukkyour /play/in0-...).
+// URLs com JWT (/play/link/...) precisam de create_link a cada refresh.
+if (cleanCmd.includes('http') && !cleanCmd.includes('/play/link/')) {
+    console.log(`[LINK] cmd com http estável — bypass create_link`);
     return cleanCmd;
+}
+
+// Se for /play/link/ → chama create_link para obter JWT novo
+if (cleanCmd.includes('/play/link/')) {
+    console.log(`[LINK] /play/link/ detetado — chamar create_link para JWT novo`);
+    // (segue para o loop de create_link abaixo — não retorna)
 }
     
 
@@ -262,14 +269,21 @@ const cmdType = (type === "movie" || type === "series") ? "vod" : "itv";
             `&force_ch_link_check=0&JsHttpRequest=1-xml`;
 
         const res = await axios.get(linkUrl, opts).catch(() => ({}));
-        const js = res.data?.js;
-        const url = extractUrl(js);
-        if (url) {
-            console.log(`[LINK] create_link OK (attempt ${attempt}): ${url.substring(0, 80)}`);
-            return url;
-        }
-        console.log(`[LINK] create_link parcial/vazio (attempt ${attempt}), refreshing token...`);
+const js = res.data?.js;
+const url = extractUrl(js);
 
+if (url && url.includes('http')) {
+    console.log(`[LINK] create_link OK: ${url.substring(0, 80)}`);
+    return url;
+}
+
+// Fallback: se create_link devolveu parcial, usa o cmd URL como está
+if (attempt === 3 && cleanCmd.includes('http')) {
+    console.log(`[LINK] create_link falhou 3×, usar cmd URL (JWT pode expirar)`);
+    return cleanCmd;
+}
+
+console.log(`[LINK] create_link parcial (${url}), retry...`);
         if (attempt < 3) {
             const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
             const cleanBase = config.url.trim().replace(/\/$/, "");
