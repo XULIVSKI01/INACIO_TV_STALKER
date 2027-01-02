@@ -562,8 +562,9 @@ if (isURLFinal) {
     if (!global.hlsCache) global.hlsCache = {};
     if (!global.hlsStartTime) global.hlsStartTime = {};
 
-    const SEG_DUR = 60;   // 60s por segmento (cycle de refresh)
-
+    //const SEG_DUR = 60;   // 60s por segmento (cycle de refresh)
+      const SEG_DUR = 300;   // 5 min por segmento
+    
     if (!global.hlsStartTime[key]) global.hlsStartTime[key] = now;
     const elapsed = Math.floor((now - global.hlsStartTime[key]) / 1000);
     const currentSeq = Math.floor(elapsed / SEG_DUR);
@@ -573,7 +574,7 @@ if (isURLFinal) {
     let sourceMethod = 'cache';
 
     // Cache 60s → URL renovado a cada segmento
-    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 50000)) {
+    if (global.hlsCache[key] && (now - global.hlsCache[key].timestamp < 300000)) {
         url = global.hlsCache[key].url;
         sourceMethod = 'cache';
     }
