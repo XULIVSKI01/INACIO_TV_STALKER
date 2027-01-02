@@ -277,13 +277,21 @@ if (url && url.includes('http')) {
     return url;
 }
 
-// Fallback: se create_link devolveu parcial, usa o cmd URL como está
+// ✅ NOVO: se veio token parcial (js.cmd existe mas não é URL), fallback IMEDIATO
+// (my-i10 nunca roda JWT via create_link — retries são desperdício de 2-3s)
+if (js && js.cmd && typeof js.cmd === 'string' && !js.cmd.includes('http')) {
+    console.log(`[LINK] create_link parcial (${js.cmd}), fallback imediato`);
+    if (cleanCmd.includes('http')) return cleanCmd;
+    return null;
+}
+
+// Fallback antigo (mantido como safety net)
 if (attempt === 3 && cleanCmd.includes('http')) {
     console.log(`[LINK] create_link falhou 3×, usar cmd URL (JWT pode expirar)`);
     return cleanCmd;
 }
 
-console.log(`[LINK] create_link parcial (${url}), retry...`);
+console.log(`[LINK] create_link vazio, retry...`);
         if (attempt < 3) {
             const mac = (config.mac || "00:1A:79:00:00:00").toUpperCase();
             const cleanBase = config.url.trim().replace(/\/$/, "");
