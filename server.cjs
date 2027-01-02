@@ -598,8 +598,8 @@ if (isURLFinal) {
     if (!url) return res.status(502).send("Sem link");
 
     const sep = url.includes('?') ? '&' : '?';
-    const segUrl = `${url}${sep}_hls=${key}_${currentSeq}`;
-
+    //const segUrl = `${url}${sep}_hls=${key}_${currentSeq}`;
+    const segUrl = url;   // sem _hls — mesmo URL em todos os seqs 
     // Discontinuity quando o URL mudou — força o AVPlay a reabrir com JWT novo
     const discontinuity = rotated ? '#EXT-X-DISCONTINUITY\n' : '';
 
